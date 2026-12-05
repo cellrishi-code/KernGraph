@@ -1,6 +1,10 @@
 # KernGraph
 
-**The Python Graph Engine, Powered by Rust.**
+<p align="center">
+  <img src="assets/kerngraph-logo.webp" alt="KernGraph logo" width="160">
+</p>
+
+<p align="center"><strong>The Python Graph Engine, Powered by Rust.</strong></p>
 
 KernGraph is a modular, memory-efficient graph computing and analytics library for Python. It exposes a familiar Python API inspired by NetworkX while storing graph topology and executing algorithms, queries, persistence, and graph layouts in compiled Rust via PyO3.
 
