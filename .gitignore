@@ -1,0 +1,13 @@
+target/
+.venv/
+__pycache__/
+*.pyc
+*.pyd
+*.so
+*.dylib
+*.kg
+*.wal
+.pytest_cache/
+dist/
+build/
+*.egg-info/

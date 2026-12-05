@@ -1,0 +1,18 @@
+//! # kerngraph-storage
+//!
+//! Native binary persistence (`.kg` format), read-only memory-mapped CSR storage,
+//! and atomic transactional updates with optional write-ahead logging (WAL).
+
+pub mod checksum;
+pub mod error;
+pub mod format;
+pub mod mmap;
+pub mod transaction;
+
+pub use error::{Result, StorageError};
+pub use format::{
+    decode_snapshot, encode_csr_snapshot, encode_mutable_snapshot, load_snapshot, parse_header,
+    save_csr, save_mutable, LoadedGraph, SerializationPolicy, SnapshotHeader, KG_VERSION,
+};
+pub use mmap::MmapCsrGraph;
+pub use transaction::{replay_wal, snapshot_metadata_json, GraphOp, GraphTransaction};

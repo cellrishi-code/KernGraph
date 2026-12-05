@@ -1,0 +1,10 @@
+[package]
+name = "kerngraph-viz"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure-Rust graph layout engine and large-graph visualization preprocessing for KernGraph."
+
+[dependencies]
+kerngraph-core.workspace = true
+thiserror.workspace = true

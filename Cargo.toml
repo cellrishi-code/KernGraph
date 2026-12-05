@@ -1,0 +1,31 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/kerngraph-core",
+    "crates/kerngraph-storage",
+    "crates/kerngraph-query",
+    "crates/kerngraph-viz",
+    "crates/kerngraph-python",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+thiserror = "2.0"
+rayon = "1.12"
+memmap2 = "0.9"
+pyo3 = { version = "0.30", features = ["extension-module"] }
+proptest = "1.12"
+criterion = "0.8"
+kerngraph-core = { path = "crates/kerngraph-core" }
+kerngraph-storage = { path = "crates/kerngraph-storage" }
+kerngraph-query = { path = "crates/kerngraph-query" }
+kerngraph-viz = { path = "crates/kerngraph-viz" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

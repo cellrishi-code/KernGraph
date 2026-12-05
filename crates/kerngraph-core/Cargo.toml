@@ -1,0 +1,18 @@
+[package]
+name = "kerngraph-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Core memory-efficient graph storage and algorithms for KernGraph."
+
+[dependencies]
+thiserror.workspace = true
+rayon.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+criterion.workspace = true
+
+[[bench]]
+name = "core_bench"
+harness = false

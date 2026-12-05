@@ -1,0 +1,10 @@
+[package]
+name = "kerngraph-query"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Declarative query planner and Rust execution engine for KernGraph."
+
+[dependencies]
+kerngraph-core.workspace = true
+thiserror.workspace = true

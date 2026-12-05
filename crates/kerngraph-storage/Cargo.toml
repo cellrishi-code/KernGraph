@@ -1,0 +1,11 @@
+[package]
+name = "kerngraph-storage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Versioned binary persistence, memory-mapped CSR, and transactional snapshots for KernGraph."
+
+[dependencies]
+kerngraph-core.workspace = true
+thiserror.workspace = true
+memmap2.workspace = true

@@ -1,0 +1,17 @@
+[package]
+name = "kerngraph-python"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "PyO3 Python bindings for KernGraph."
+
+[lib]
+name = "_kerngraph"
+crate-type = ["cdylib"]
+
+[dependencies]
+kerngraph-core.workspace = true
+kerngraph-storage.workspace = true
+kerngraph-query.workspace = true
+kerngraph-viz.workspace = true
+pyo3.workspace = true
