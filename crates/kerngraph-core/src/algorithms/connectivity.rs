@@ -1,3 +1,7 @@
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use rayon::prelude::*;
+
 use crate::node::NodeId;
 use crate::storage::GraphView;
 use crate::workspace::ComponentWorkspace;
@@ -216,4 +220,109 @@ pub fn strongly_connected_components<G: GraphView>(graph: &G) -> Vec<Vec<NodeId>
     }
 
     sccs
+}
+
+/// Finds connected (or weakly connected) components in parallel using a lock-free
+/// Shiloach-Vishkin pointer-jumping algorithm over `AtomicU32` parent links.
+pub fn connected_components_parallel<G: GraphView>(
+    graph: &G,
+    workers: Option<usize>,
+) -> Vec<Vec<NodeId>> {
+    let n = graph.node_capacity();
+    if graph.node_count() == 0 {
+        return Vec::new();
+    }
+    let parent: Vec<AtomicU32> = (0..n as u32).map(AtomicU32::new).collect();
+    let active: Vec<usize> = (0..n)
+        .filter(|&i| graph.has_node(NodeId(i as u32)))
+        .collect();
+
+    let run = || {
+        use std::sync::atomic::AtomicBool;
+        loop {
+            let changed = AtomicBool::new(false);
+
+            // Hook phase
+            active.par_iter().for_each(|&ui| {
+                let u = NodeId(ui as u32);
+                graph.visit_out_neighbors(u, |v, _| {
+                    let mut pu = parent[ui].load(Ordering::Relaxed);
+                    let mut pv = parent[v.as_usize()].load(Ordering::Relaxed);
+                    while pu != pv {
+                        let hi = pu.max(pv) as usize;
+                        let lo = pu.min(pv);
+                        match parent[hi].compare_exchange_weak(
+                            hi as u32,
+                            lo,
+                            Ordering::Relaxed,
+                            Ordering::Relaxed,
+                        ) {
+                            Ok(_) => {
+                                changed.store(true, Ordering::Relaxed);
+                                break;
+                            }
+                            Err(actual) => {
+                                if actual == lo {
+                                    break;
+                                }
+                                pu = parent[ui].load(Ordering::Relaxed);
+                                pv = parent[v.as_usize()].load(Ordering::Relaxed);
+                            }
+                        }
+                    }
+                });
+            });
+
+            // Shortcut / pointer-jumping phase
+            active.par_iter().for_each(|&ui| {
+                let mut p = parent[ui].load(Ordering::Relaxed);
+                loop {
+                    let gp = parent[p as usize].load(Ordering::Relaxed);
+                    if gp == p {
+                        break;
+                    }
+                    let _ = parent[ui].compare_exchange_weak(
+                        p,
+                        gp,
+                        Ordering::Relaxed,
+                        Ordering::Relaxed,
+                    );
+                    p = gp;
+                }
+            });
+
+            if !changed.load(Ordering::Relaxed) {
+                break;
+            }
+        }
+    };
+
+    if let Some(w) = workers {
+        if let Ok(pool) = rayon::ThreadPoolBuilder::new().num_threads(w.max(1)).build() {
+            pool.install(run);
+        } else {
+            run();
+        }
+    } else {
+        run();
+    }
+
+    let mut root_to_idx = vec![u32::MAX; n];
+    let mut comps: Vec<Vec<NodeId>> = Vec::new();
+    for &ui in &active {
+        let mut p = parent[ui].load(Ordering::Relaxed);
+        while parent[p as usize].load(Ordering::Relaxed) != p {
+            p = parent[p as usize].load(Ordering::Relaxed);
+        }
+        let cid = if root_to_idx[p as usize] == u32::MAX {
+            let id = comps.len() as u32;
+            root_to_idx[p as usize] = id;
+            comps.push(Vec::new());
+            id as usize
+        } else {
+            root_to_idx[p as usize] as usize
+        };
+        comps[cid].push(NodeId(ui as u32));
+    }
+    comps
 }

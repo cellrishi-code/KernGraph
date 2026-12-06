@@ -3,6 +3,7 @@ target/
 __pycache__/
 *.pyc
 *.pyd
+*.pdb
 *.so
 *.dylib
 *.kg

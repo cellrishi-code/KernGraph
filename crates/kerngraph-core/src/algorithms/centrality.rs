@@ -105,6 +105,146 @@ pub fn pagerank_with_workspace<G: GraphView>(
     }
 }
 
+/// Computes single-threaded PageRank with optional edge weights and personalization vector.
+pub fn pagerank_ex<G: GraphView>(
+    graph: &G,
+    alpha: f64,
+    max_iter: usize,
+    tol: f64,
+    weighted: bool,
+    personalization: Option<&[f64]>,
+) -> PageRankResult {
+    let n_cap = graph.node_capacity();
+    let n_active = graph.node_count();
+    if n_active == 0 {
+        return PageRankResult {
+            scores: Vec::new(),
+            iterations: 0,
+            converged: true,
+        };
+    }
+
+    let mut pers = vec![0.0f64; n_cap];
+    if let Some(p_vec) = personalization {
+        let mut sum = 0.0;
+        for i in 0..n_cap.min(p_vec.len()) {
+            if graph.has_node(NodeId(i as u32)) && p_vec[i] > 0.0 {
+                pers[i] = p_vec[i];
+                sum += p_vec[i];
+            }
+        }
+        if sum > 0.0 {
+            for x in &mut pers {
+                *x /= sum;
+            }
+        } else {
+            let u_val = 1.0 / (n_active as f64);
+            for i in 0..n_cap {
+                if graph.has_node(NodeId(i as u32)) {
+                    pers[i] = u_val;
+                }
+            }
+        }
+    } else {
+        let u_val = 1.0 / (n_active as f64);
+        for i in 0..n_cap {
+            if graph.has_node(NodeId(i as u32)) {
+                pers[i] = u_val;
+            }
+        }
+    }
+
+    let init = 1.0 / (n_active as f64);
+    let mut current = vec![0.0f64; n_cap];
+    let mut next = vec![0.0f64; n_cap];
+    let mut active_nodes = Vec::with_capacity(n_active);
+    let mut dangling_nodes = Vec::new();
+    let mut out_weight_sum = vec![0.0f64; n_cap];
+
+    for i in 0..n_cap {
+        let u = NodeId(i as u32);
+        if graph.has_node(u) {
+            current[i] = init;
+            active_nodes.push(u);
+            let wsum = if weighted {
+                let mut s = 0.0;
+                graph.visit_out_neighbors(u, |_, w| {
+                    if w > 0.0 {
+                        s += w;
+                    }
+                });
+                s
+            } else {
+                graph.out_degree(u) as f64
+            };
+            out_weight_sum[i] = wsum;
+            if wsum <= 0.0 {
+                dangling_nodes.push(i);
+            }
+        }
+    }
+
+    let mut converged = false;
+    let mut iters = 0usize;
+
+    for iter in 0..max_iter {
+        iters = iter + 1;
+        let mut dangling_sum = 0.0;
+        for &di in &dangling_nodes {
+            dangling_sum += current[di];
+        }
+        next.fill(0.0);
+        for &u in &active_nodes {
+            let ui = u.as_usize();
+            next[ui] = (1.0 - alpha + alpha * dangling_sum) * pers[ui];
+        }
+
+        for &u in &active_nodes {
+            let ui = u.as_usize();
+            let denom = out_weight_sum[ui];
+            if denom <= 0.0 {
+                continue;
+            }
+            if weighted {
+                let scale = alpha * current[ui] / denom;
+                graph.visit_out_neighbors(u, |v, w| {
+                    if w > 0.0 {
+                        next[v.as_usize()] += scale * w;
+                    }
+                });
+            } else {
+                let contrib = alpha * current[ui] / denom;
+                if let Some(slice) = graph.out_neighbors_slice(u) {
+                    for &v in slice {
+                        next[v.as_usize()] += contrib;
+                    }
+                } else {
+                    graph.visit_out_neighbors(u, |v, _| {
+                        next[v.as_usize()] += contrib;
+                    });
+                }
+            }
+        }
+
+        let mut err = 0.0;
+        for &u in &active_nodes {
+            let ui = u.as_usize();
+            err += (next[ui] - current[ui]).abs();
+        }
+        std::mem::swap(&mut current, &mut next);
+        if err < (n_active as f64) * tol {
+            converged = true;
+            break;
+        }
+    }
+
+    PageRankResult {
+        scores: current,
+        iterations: iters,
+        converged,
+    }
+}
+
 /// Computes single-threaded PageRank.
 pub fn pagerank<G: GraphView>(
     graph: &G,
@@ -117,11 +257,16 @@ pub fn pagerank<G: GraphView>(
 }
 
 /// Computes parallel PageRank using Rayon with a pull-based formulation (race-free).
-pub fn pagerank_parallel<G: GraphView>(
+///
+/// For undirected graphs, reads directly from `out_neighbors_slice` without allocating a
+/// redundant reverse CSR. Supports weighted edges and personalization vectors.
+pub fn pagerank_parallel_ex<G: GraphView>(
     graph: &G,
     alpha: f64,
     max_iter: usize,
     tol: f64,
+    weighted: bool,
+    personalization: Option<&[f64]>,
     workers: Option<usize>,
 ) -> PageRankResult {
     let n_cap = graph.node_capacity();
@@ -134,42 +279,107 @@ pub fn pagerank_parallel<G: GraphView>(
         };
     }
 
-    // Build reverse CSR (in-neighbors) once so pull-based parallel iteration is lock-free.
-    let mut in_counts = vec![0usize; n_cap];
-    let mut out_deg = vec![0usize; n_cap];
+    let mut pers = vec![0.0f64; n_cap];
+    if let Some(p_vec) = personalization {
+        let mut sum = 0.0;
+        for i in 0..n_cap.min(p_vec.len()) {
+            if graph.has_node(NodeId(i as u32)) && p_vec[i] > 0.0 {
+                pers[i] = p_vec[i];
+                sum += p_vec[i];
+            }
+        }
+        if sum > 0.0 {
+            for x in &mut pers {
+                *x /= sum;
+            }
+        } else {
+            let u_val = 1.0 / (n_active as f64);
+            for i in 0..n_cap {
+                if graph.has_node(NodeId(i as u32)) {
+                    pers[i] = u_val;
+                }
+            }
+        }
+    } else {
+        let u_val = 1.0 / (n_active as f64);
+        for i in 0..n_cap {
+            if graph.has_node(NodeId(i as u32)) {
+                pers[i] = u_val;
+            }
+        }
+    }
+
     let mut active_mask = vec![false; n_cap];
+    let mut out_weight_sum = vec![0.0f64; n_cap];
     for u_idx in 0..n_cap {
         let u = NodeId(u_idx as u32);
         if graph.has_node(u) {
             active_mask[u_idx] = true;
-            out_deg[u_idx] = graph.out_degree(u);
-            graph.visit_out_neighbors(u, |v, _| {
-                in_counts[v.as_usize()] += 1;
-            });
+            out_weight_sum[u_idx] = if weighted {
+                let mut s = 0.0;
+                graph.visit_out_neighbors(u, |_, w| {
+                    if w > 0.0 {
+                        s += w;
+                    }
+                });
+                s
+            } else {
+                graph.out_degree(u) as f64
+            };
         }
     }
 
-    let mut in_offsets = Vec::with_capacity(n_cap + 1);
-    in_offsets.push(0);
-    let mut total_in = 0usize;
-    for &c in &in_counts {
-        total_in += c;
-        in_offsets.push(total_in);
-    }
-    let mut in_sources = vec![NodeId::TOMBSTONE; total_in];
-    let mut cursor = in_offsets[..n_cap].to_vec();
-    for u_idx in 0..n_cap {
-        if !active_mask[u_idx] {
-            continue;
+    // Fast path for undirected unweighted graphs with direct slices: zero reverse CSR allocation!
+    let can_use_direct_undirected = !graph.is_directed()
+        && !weighted
+        && (0..n_cap)
+            .find(|&i| active_mask[i])
+            .and_then(|i| graph.out_neighbors_slice(NodeId(i as u32)))
+            .is_some();
+
+    let (in_offsets, in_sources, in_weights) = if can_use_direct_undirected {
+        (Vec::new(), Vec::new(), None)
+    } else {
+        let mut in_counts = vec![0usize; n_cap];
+        for u_idx in 0..n_cap {
+            if active_mask[u_idx] {
+                graph.visit_out_neighbors(NodeId(u_idx as u32), |v, w| {
+                    if !weighted || w > 0.0 {
+                        in_counts[v.as_usize()] += 1;
+                    }
+                });
+            }
         }
-        let u = NodeId(u_idx as u32);
-        graph.visit_out_neighbors(u, |v, _| {
-            let vi = v.as_usize();
-            let pos = cursor[vi];
-            cursor[vi] += 1;
-            in_sources[pos] = u;
-        });
-    }
+        let mut offsets = Vec::with_capacity(n_cap + 1);
+        offsets.push(0);
+        let mut total_in = 0usize;
+        for &c in &in_counts {
+            total_in += c;
+            offsets.push(total_in);
+        }
+        let mut sources = vec![NodeId::TOMBSTONE; total_in];
+        let mut weights_vec = if weighted { vec![1.0f64; total_in] } else { Vec::new() };
+        let mut cursor = offsets[..n_cap].to_vec();
+        for u_idx in 0..n_cap {
+            if !active_mask[u_idx] {
+                continue;
+            }
+            let u = NodeId(u_idx as u32);
+            graph.visit_out_neighbors(u, |v, w| {
+                if weighted && w <= 0.0 {
+                    return;
+                }
+                let vi = v.as_usize();
+                let pos = cursor[vi];
+                cursor[vi] += 1;
+                sources[pos] = u;
+                if weighted {
+                    weights_vec[pos] = w;
+                }
+            });
+        }
+        (offsets, sources, if weighted { Some(weights_vec) } else { None })
+    };
 
     let run = || {
         let init = 1.0 / (n_active as f64);
@@ -180,7 +390,6 @@ pub fn pagerank_parallel<G: GraphView>(
             }
         }
         let mut next = vec![0.0f64; n_cap];
-        let teleport = (1.0 - alpha) / (n_active as f64);
         let mut converged = false;
         let mut iters = 0usize;
 
@@ -188,25 +397,48 @@ pub fn pagerank_parallel<G: GraphView>(
             iters = iter + 1;
             let dangling_sum: f64 = (0..n_cap)
                 .into_par_iter()
-                .filter(|&i| active_mask[i] && out_deg[i] == 0)
+                .filter(|&i| active_mask[i] && out_weight_sum[i] <= 0.0)
                 .map(|i| current[i])
                 .sum();
-            let base = teleport + alpha * (dangling_sum / (n_active as f64));
+            let base_factor = 1.0 - alpha + alpha * dangling_sum;
 
-            next.par_iter_mut().enumerate().for_each(|(v, dst)| {
-                if !active_mask[v] {
-                    *dst = 0.0;
-                    return;
-                }
-                let start = in_offsets[v];
-                let end = in_offsets[v + 1];
-                let mut sum = 0.0f64;
-                for &u in &in_sources[start..end] {
-                    let ui = u.as_usize();
-                    sum += current[ui] / (out_deg[ui] as f64);
-                }
-                *dst = base + alpha * sum;
-            });
+            if can_use_direct_undirected {
+                next.par_iter_mut().enumerate().for_each(|(v, dst)| {
+                    if !active_mask[v] {
+                        *dst = 0.0;
+                        return;
+                    }
+                    let slice = graph.out_neighbors_slice(NodeId(v as u32)).unwrap_or(&[]);
+                    let mut sum = 0.0f64;
+                    for &u in slice {
+                        let ui = u.as_usize();
+                        sum += current[ui] / out_weight_sum[ui];
+                    }
+                    *dst = base_factor * pers[v] + alpha * sum;
+                });
+            } else {
+                next.par_iter_mut().enumerate().for_each(|(v, dst)| {
+                    if !active_mask[v] {
+                        *dst = 0.0;
+                        return;
+                    }
+                    let start = in_offsets[v];
+                    let end = in_offsets[v + 1];
+                    let mut sum = 0.0f64;
+                    if let Some(ref ws) = in_weights {
+                        for (&u, &w) in in_sources[start..end].iter().zip(ws[start..end].iter()) {
+                            let ui = u.as_usize();
+                            sum += current[ui] * w / out_weight_sum[ui];
+                        }
+                    } else {
+                        for &u in &in_sources[start..end] {
+                            let ui = u.as_usize();
+                            sum += current[ui] / out_weight_sum[ui];
+                        }
+                    }
+                    *dst = base_factor * pers[v] + alpha * sum;
+                });
+            }
 
             let err: f64 = (0..n_cap)
                 .into_par_iter()
@@ -237,6 +469,16 @@ pub fn pagerank_parallel<G: GraphView>(
         }
     }
     run()
+}
+
+pub fn pagerank_parallel<G: GraphView>(
+    graph: &G,
+    alpha: f64,
+    max_iter: usize,
+    tol: f64,
+    workers: Option<usize>,
+) -> PageRankResult {
+    pagerank_parallel_ex(graph, alpha, max_iter, tol, false, None, workers)
 }
 
 /// Computes normalized degree centrality for every node slot (`0.0` for inactive slots).

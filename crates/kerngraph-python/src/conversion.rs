@@ -132,8 +132,26 @@ pub enum ExtractedEdges {
     Weighted(Vec<(NodeId, NodeId, f64)>),
 }
 
-pub fn extract_edges(py: Python<'_>, edges_obj: &Bound<'_, PyAny>) -> PyResult<ExtractedEdges> {
-    // Fast path: 2D contiguous C-order buffer (e.g., NumPy int64/uint32 array)
+pub fn extract_edges(
+    py: Python<'_>,
+    edges_obj: &Bound<'_, PyAny>,
+    weights_obj: Option<&Bound<'_, PyAny>>,
+) -> PyResult<ExtractedEdges> {
+    let ext_weights: Option<Vec<f64>> = if let Some(w_any) = weights_obj {
+        if let Ok(wbuf) = PyBuffer::<f64>::get(w_any) {
+            if wbuf.dimensions() == 1 && wbuf.is_c_contiguous() {
+                Some(wbuf.to_vec(py)?)
+            } else {
+                Some(w_any.extract::<Vec<f64>>()?)
+            }
+        } else {
+            Some(w_any.extract::<Vec<f64>>()?)
+        }
+    } else {
+        None
+    };
+
+    // Fast path: 2D contiguous C-order buffer (e.g., NumPy int64/uint32/int32/float64 array)
     if let Ok(buf) = PyBuffer::<i64>::get(edges_obj) {
         if buf.dimensions() == 2 && buf.is_c_contiguous() {
             let shape = buf.shape();
@@ -142,6 +160,18 @@ pub fn extract_edges(py: Python<'_>, edges_obj: &Bound<'_, PyAny>) -> PyResult<E
             if cols == 2 || cols == 3 {
                 let data = buf.to_vec(py)?;
                 if cols == 2 {
+                    if let Some(ref ws) = ext_weights {
+                        if ws.len() != rows {
+                            return Err(PyValueError::new_err("weights length must match edges count"));
+                        }
+                        let mut out = Vec::with_capacity(rows);
+                        for r in 0..rows {
+                            let u = py_to_node_id(data[r * 2])?;
+                            let v = py_to_node_id(data[r * 2 + 1])?;
+                            out.push((u, v, ws[r]));
+                        }
+                        return Ok(ExtractedEdges::Weighted(out));
+                    }
                     let mut out = Vec::with_capacity(rows);
                     for r in 0..rows {
                         let u = py_to_node_id(data[r * 2])?;
@@ -169,6 +199,20 @@ pub fn extract_edges(py: Python<'_>, edges_obj: &Bound<'_, PyAny>) -> PyResult<E
             let cols = shape[1];
             if cols == 2 {
                 let data = buf.to_vec(py)?;
+                if let Some(ref ws) = ext_weights {
+                    if ws.len() != rows {
+                        return Err(PyValueError::new_err("weights length must match edges count"));
+                    }
+                    let mut out = Vec::with_capacity(rows);
+                    for r in 0..rows {
+                        let u = NodeId::try_from_usize(data[r * 2] as usize)
+                            .map_err(crate::errors::graph_err_to_py)?;
+                        let v = NodeId::try_from_usize(data[r * 2 + 1] as usize)
+                            .map_err(crate::errors::graph_err_to_py)?;
+                        out.push((u, v, ws[r]));
+                    }
+                    return Ok(ExtractedEdges::Weighted(out));
+                }
                 let mut out = Vec::with_capacity(rows);
                 for r in 0..rows {
                     let u = NodeId::try_from_usize(data[r * 2] as usize)
@@ -178,6 +222,52 @@ pub fn extract_edges(py: Python<'_>, edges_obj: &Bound<'_, PyAny>) -> PyResult<E
                     out.push((u, v));
                 }
                 return Ok(ExtractedEdges::Unweighted(out));
+            }
+        }
+    }
+    if let Ok(buf) = PyBuffer::<i32>::get(edges_obj) {
+        if buf.dimensions() == 2 && buf.is_c_contiguous() {
+            let shape = buf.shape();
+            let rows = shape[0];
+            let cols = shape[1];
+            if cols == 2 {
+                let data = buf.to_vec(py)?;
+                if let Some(ref ws) = ext_weights {
+                    if ws.len() != rows {
+                        return Err(PyValueError::new_err("weights length must match edges count"));
+                    }
+                    let mut out = Vec::with_capacity(rows);
+                    for r in 0..rows {
+                        let u = py_to_node_id(data[r * 2] as i64)?;
+                        let v = py_to_node_id(data[r * 2 + 1] as i64)?;
+                        out.push((u, v, ws[r]));
+                    }
+                    return Ok(ExtractedEdges::Weighted(out));
+                }
+                let mut out = Vec::with_capacity(rows);
+                for r in 0..rows {
+                    let u = py_to_node_id(data[r * 2] as i64)?;
+                    let v = py_to_node_id(data[r * 2 + 1] as i64)?;
+                    out.push((u, v));
+                }
+                return Ok(ExtractedEdges::Unweighted(out));
+            }
+        }
+    }
+    if let Ok(buf) = PyBuffer::<f64>::get(edges_obj) {
+        if buf.dimensions() == 2 && buf.is_c_contiguous() {
+            let shape = buf.shape();
+            let rows = shape[0];
+            let cols = shape[1];
+            if cols == 3 {
+                let data = buf.to_vec(py)?;
+                let mut out = Vec::with_capacity(rows);
+                for r in 0..rows {
+                    let u = py_to_node_id(data[r * 3] as i64)?;
+                    let v = py_to_node_id(data[r * 3 + 1] as i64)?;
+                    out.push((u, v, data[r * 3 + 2]));
+                }
+                return Ok(ExtractedEdges::Weighted(out));
             }
         }
     }
@@ -232,7 +322,7 @@ pub fn extract_edges(py: Python<'_>, edges_obj: &Bound<'_, PyAny>) -> PyResult<E
                 let v = py_to_node_id(seq[1].extract::<i64>()?)?;
                 let w = seq[2].extract::<f64>()?;
                 if weighted.is_none() {
-                    let mut wvec: Vec<(NodeId, NodeId, f64)> =
+                    let wvec: Vec<(NodeId, NodeId, f64)> =
                         unweighted.drain(..).map(|(a, b)| (a, b, 1.0)).collect();
                     weighted = Some(wvec);
                 }
@@ -247,10 +337,49 @@ pub fn extract_edges(py: Python<'_>, edges_obj: &Bound<'_, PyAny>) -> PyResult<E
         }
     }
 
+    if let Some(ws) = ext_weights {
+        if let Some(wvec) = weighted {
+            return Ok(ExtractedEdges::Weighted(wvec));
+        }
+        if ws.len() != unweighted.len() {
+            return Err(PyValueError::new_err("weights length must match edges count"));
+        }
+        let combined = unweighted
+            .into_iter()
+            .zip(ws)
+            .map(|((u, v), w)| (u, v, w))
+            .collect();
+        return Ok(ExtractedEdges::Weighted(combined));
+    }
+
     match weighted {
         Some(wvec) => Ok(ExtractedEdges::Weighted(wvec)),
         None => Ok(ExtractedEdges::Unweighted(unweighted)),
     }
+}
+
+pub fn f64_vec_to_py_bytes(py: Python<'_>, vals: &[f64]) -> Py<pyo3::types::PyBytes> {
+    let mut raw = Vec::with_capacity(vals.len() * 8);
+    for &x in vals {
+        raw.extend_from_slice(&x.to_le_bytes());
+    }
+    pyo3::types::PyBytes::new(py, &raw).unbind()
+}
+
+pub fn u32_vec_to_py_bytes(py: Python<'_>, vals: &[u32]) -> Py<pyo3::types::PyBytes> {
+    let mut raw = Vec::with_capacity(vals.len() * 4);
+    for &x in vals {
+        raw.extend_from_slice(&x.to_le_bytes());
+    }
+    pyo3::types::PyBytes::new(py, &raw).unbind()
+}
+
+pub fn u64_vec_to_py_bytes(py: Python<'_>, vals: &[u64]) -> Py<pyo3::types::PyBytes> {
+    let mut raw = Vec::with_capacity(vals.len() * 8);
+    for &x in vals {
+        raw.extend_from_slice(&x.to_le_bytes());
+    }
+    pyo3::types::PyBytes::new(py, &raw).unbind()
 }
 
 /// Builds a `QuerySpec` from Python arguments passed by `python/kerngraph/query.py`.

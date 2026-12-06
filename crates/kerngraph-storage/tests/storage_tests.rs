@@ -4,8 +4,9 @@ use std::io::Write;
 use kerngraph_core::algorithms::{bfs, connected_components};
 use kerngraph_core::{GraphView, MutableGraph, NodeId, PropertyValue};
 use kerngraph_storage::{
-    decode_snapshot, encode_csr_snapshot, load_snapshot, replay_wal, save_csr, save_mutable,
-    GraphTransaction, LoadedGraph, MmapCsrGraph, StorageError,
+    decode_snapshot, encode_csr_snapshot, export_csv, export_json, import_csv, import_json,
+    load_snapshot, replay_wal, save_csr, save_mutable, GraphTransaction, LoadedGraph,
+    MmapCsrGraph, StorageError,
 };
 
 fn tmp_path(name: &str) -> std::path::PathBuf {
@@ -155,4 +156,32 @@ fn transaction_atomicity_and_wal_recovery() {
     );
 
     let _ = std::fs::remove_file(&wal);
+}
+
+#[test]
+fn native_csv_and_json_roundtrip() {
+    let mut g = MutableGraph::new(4, false).unwrap();
+    g.add_weighted_edges_from([
+        (NodeId(0), NodeId(1), 2.5),
+        (NodeId(1), NodeId(2), 1.0),
+        (NodeId(2), NodeId(3), 4.0),
+    ])
+    .unwrap();
+
+    let csv_p = tmp_path("edges.csv");
+    export_csv(&g, &csv_p, true).unwrap();
+    let g_csv = import_csv(&csv_p, false, true).unwrap();
+    assert_eq!(g_csv.node_count(), 4);
+    assert_eq!(g_csv.edge_count(), 3);
+    assert_eq!(g_csv.edge_weight(NodeId(0), NodeId(1)), Some(2.5));
+
+    let json_p = tmp_path("graph.json");
+    export_json(&g, &json_p).unwrap();
+    let g_json = import_json(&json_p).unwrap();
+    assert_eq!(g_json.node_count(), 4);
+    assert_eq!(g_json.edge_count(), 3);
+    assert_eq!(g_json.edge_weight(NodeId(2), NodeId(3)), Some(4.0));
+
+    let _ = std::fs::remove_file(&csv_p);
+    let _ = std::fs::remove_file(&json_p);
 }

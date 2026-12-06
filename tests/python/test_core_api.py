@@ -115,3 +115,71 @@ def test_numpy_csr_arrays():
     assert weights is None
     edge_arr = c.to_edge_array()
     assert edge_arr.shape == (3, 2)
+
+
+def test_new_algorithms_and_numpy_fast_paths(tmp_path):
+    # Fast weighted NumPy bulk insertion
+    edges = np.array([[0, 1], [0, 2], [0, 3], [1, 2], [1, 3], [2, 3], [3, 4]], dtype=np.int64)
+    weights = np.array([1.0, 2.0, 1.5, 1.0, 2.0, 1.0, 3.0], dtype=np.float64)
+    g = kg.IndexedGraph(num_nodes=5, directed=False)
+    g.add_edges_from(edges, weights=weights)
+    c = g.to_csr()
+
+    # Triangles, transitivity, density, core_number, bipartite
+    tris = c.triangles(as_numpy=True)
+    assert tris.tolist() == [3, 3, 3, 3, 0]
+    assert c.total_triangles() == 4
+    assert c.transitivity() > 0.7
+    assert c.density() == pytest.approx(0.7)
+    cores = c.core_number(as_numpy=True)
+    assert cores.tolist() == [3, 3, 3, 3, 1]
+    assert c.is_bipartite() is None
+
+    # Parallel connected components & clustering
+    assert len(c.connected_components(parallel=True, workers=2)) == 1
+    clust_np = c.clustering_coefficients(parallel=True, workers=2, as_numpy=True)
+    assert clust_np[0] == pytest.approx(1.0)
+
+    # APSP, diameter, radius, average_shortest_path_length
+    apsp = c.all_pairs_shortest_path(weighted=False, parallel=True, workers=2)
+    assert apsp[0][4] == pytest.approx(2.0)
+    assert c.diameter() == 2
+    assert c.radius() == 1
+    assert c.average_shortest_path_length() > 1.0
+
+    # Fast NumPy return on PageRank & centrality
+    pr = c.pagerank(weighted=True, parallel=True, as_numpy=True)
+    assert isinstance(pr["scores"], np.ndarray)
+    assert pr["scores"].sum() == pytest.approx(1.0, abs=1e-4)
+    dc = c.degree_centrality(as_numpy=True)
+    assert dc.shape == (5,)
+
+    # Communities, subgraph, ego_graph
+    louvain = c.louvain_communities()
+    assert len(louvain["communities"]) >= 1
+    lpa = c.label_propagation_communities()
+    assert len(lpa) >= 1
+    sub = c.subgraph([0, 1, 2])
+    assert sub.num_edges == 3
+    ego = c.ego_graph(4, radius=1)
+    assert ego.num_nodes == 2
+
+    # Native CSV & JSON export/import
+    csv_p = tmp_path / "net.csv"
+    json_p = tmp_path / "net.json"
+    c.to_csv(csv_p)
+    c.to_json(json_p)
+    g_csv = kg.from_csv(csv_p, directed=False)
+    g_json = kg.from_json(json_p)
+    assert g_csv.num_edges == 7
+    assert g_json.edge_weight(3, 4) == pytest.approx(3.0)
+
+    # Directed max-flow & DAG longest path
+    dg = kg.DiGraph()
+    dg.add_edges_from(
+        [("s", "a", 10.0), ("s", "b", 5.0), ("a", "b", 15.0), ("a", "t", 10.0), ("b", "t", 10.0)]
+    )
+    assert dg.max_flow("s", "t") == pytest.approx(15.0)
+    lp = dg.dag_longest_path()
+    assert lp["length"] == pytest.approx(35.0)
+    assert lp["path"] == ["s", "a", "b", "t"]

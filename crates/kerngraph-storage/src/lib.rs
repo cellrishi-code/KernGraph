@@ -7,6 +7,7 @@ pub mod checksum;
 pub mod error;
 pub mod format;
 pub mod mmap;
+pub mod text_io;
 pub mod transaction;
 
 pub use error::{Result, StorageError};
@@ -15,4 +16,5 @@ pub use format::{
     save_csr, save_mutable, LoadedGraph, SerializationPolicy, SnapshotHeader, KG_VERSION,
 };
 pub use mmap::MmapCsrGraph;
+pub use text_io::{export_csv, export_json, import_csv, import_json};
 pub use transaction::{replay_wal, snapshot_metadata_json, GraphOp, GraphTransaction};

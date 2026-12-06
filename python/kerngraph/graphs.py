@@ -10,8 +10,18 @@ from ._kerngraph import (
     NativeCsrGraph,
     NativeMmapGraph,
     NativeMutableGraph,
+    import_csv_native,
+    import_json_native,
     load_snapshot_native,
 )
+
+
+def _bytes_to_numpy(raw: bytes, dtype_name: str) -> Any:
+    try:
+        import numpy as np  # type: ignore
+    except ImportError as exc:
+        raise ImportError("NumPy is required when as_numpy=True") from exc
+    return np.frombuffer(raw, dtype=dtype_name).copy()
 from .query import QueryBuilder
 from .utils import estimate_dict_bytes, get_process_rss_bytes
 from .visualization import LayoutResult, compute_layout, visualize_graph
@@ -251,8 +261,10 @@ class _IndexedAlgorithmsMixin(_BaseGraphView):
     def bellman_ford(self, source: int) -> Dict[str, Any]:
         return dict(self._native.bellman_ford(int(source)))
 
-    def connected_components(self) -> List[List[int]]:
-        return list(self._native.connected_components())
+    def connected_components(
+        self, parallel: bool = False, workers: Optional[int] = None
+    ) -> List[List[int]]:
+        return list(self._native.connected_components(parallel=parallel, workers=workers))
 
     def weakly_connected_components(self) -> List[List[int]]:
         return list(self._native.weakly_connected_components())
@@ -265,28 +277,43 @@ class _IndexedAlgorithmsMixin(_BaseGraphView):
         alpha: float = 0.85,
         max_iter: int = 100,
         tol: float = 1e-6,
+        weighted: bool = False,
+        personalization: Optional[Sequence[float]] = None,
         parallel: bool = False,
         workers: Optional[int] = None,
+        as_numpy: bool = False,
     ) -> Dict[str, Any]:
-        return dict(
+        pers_list = None if personalization is None else [float(x) for x in personalization]
+        res = dict(
             self._native.pagerank(
                 alpha=alpha,
                 max_iter=max_iter,
                 tol=tol,
+                weighted=weighted,
+                personalization=pers_list,
                 parallel=parallel,
                 workers=workers,
+                raw_bytes=as_numpy,
             )
         )
+        if as_numpy:
+            res["scores"] = _bytes_to_numpy(res.pop("scores_bytes"), "float64")
+        return res
 
-    def degree_centrality(self) -> List[float]:
-        return list(self._native.degree_centrality())
+    def degree_centrality(self, as_numpy: bool = False) -> Any:
+        out = self._native.degree_centrality(raw_bytes=as_numpy)
+        return _bytes_to_numpy(out, "float64") if as_numpy else list(out)
 
     def closeness_centrality(
-        self, parallel: bool = False, workers: Optional[int] = None
-    ) -> List[float]:
-        return list(
-            self._native.closeness_centrality(parallel=parallel, workers=workers)
+        self,
+        parallel: bool = False,
+        workers: Optional[int] = None,
+        as_numpy: bool = False,
+    ) -> Any:
+        out = self._native.closeness_centrality(
+            parallel=parallel, workers=workers, raw_bytes=as_numpy
         )
+        return _bytes_to_numpy(out, "float64") if as_numpy else list(out)
 
     def betweenness_centrality(
         self,
@@ -294,15 +321,16 @@ class _IndexedAlgorithmsMixin(_BaseGraphView):
         weighted: bool = False,
         parallel: bool = False,
         workers: Optional[int] = None,
-    ) -> List[float]:
-        return list(
-            self._native.betweenness_centrality(
-                normalized=normalized,
-                weighted=weighted,
-                parallel=parallel,
-                workers=workers,
-            )
+        as_numpy: bool = False,
+    ) -> Any:
+        out = self._native.betweenness_centrality(
+            normalized=normalized,
+            weighted=weighted,
+            parallel=parallel,
+            workers=workers,
+            raw_bytes=as_numpy,
         )
+        return _bytes_to_numpy(out, "float64") if as_numpy else list(out)
 
     def minimum_spanning_tree(self, algorithm: str = "kruskal") -> Dict[str, Any]:
         return dict(self._native.minimum_spanning_tree(algorithm=algorithm))
@@ -313,11 +341,105 @@ class _IndexedAlgorithmsMixin(_BaseGraphView):
     def has_cycle(self) -> bool:
         return bool(self._native.has_cycle())
 
-    def clustering_coefficients(self) -> List[float]:
-        return list(self._native.clustering_coefficients())
+    def dag_longest_path(self) -> Dict[str, Any]:
+        return dict(self._native.dag_longest_path())
+
+    def clustering_coefficients(
+        self,
+        parallel: bool = False,
+        workers: Optional[int] = None,
+        as_numpy: bool = False,
+    ) -> Any:
+        out = self._native.clustering_coefficients(
+            parallel=parallel, workers=workers, raw_bytes=as_numpy
+        )
+        return _bytes_to_numpy(out, "float64") if as_numpy else list(out)
 
     def average_clustering(self) -> float:
         return float(self._native.average_clustering())
+
+    def triangles(self, as_numpy: bool = False) -> Any:
+        out = self._native.triangles(raw_bytes=as_numpy)
+        return _bytes_to_numpy(out, "uint64") if as_numpy else list(out)
+
+    def total_triangles(self) -> int:
+        return int(self._native.total_triangles())
+
+    def transitivity(self) -> float:
+        return float(self._native.transitivity())
+
+    def density(self) -> float:
+        return float(self._native.density())
+
+    def core_number(self, as_numpy: bool = False) -> Any:
+        out = self._native.core_number(raw_bytes=as_numpy)
+        return _bytes_to_numpy(out, "uint32") if as_numpy else list(out)
+
+    def is_bipartite(self) -> Optional[List[int]]:
+        return self._native.is_bipartite()
+
+    def all_pairs_shortest_path(
+        self,
+        weighted: bool = False,
+        parallel: bool = False,
+        workers: Optional[int] = None,
+    ) -> List[List[float]]:
+        return self._native.all_pairs_shortest_path(
+            weighted=weighted, parallel=parallel, workers=workers
+        )
+
+    def average_shortest_path_length(
+        self,
+        weighted: bool = False,
+        parallel: bool = False,
+        workers: Optional[int] = None,
+    ) -> float:
+        return float(
+            self._native.average_shortest_path_length(
+                weighted=weighted, parallel=parallel, workers=workers
+            )
+        )
+
+    def diameter(
+        self, parallel: bool = False, workers: Optional[int] = None
+    ) -> int:
+        return int(self._native.diameter(parallel=parallel, workers=workers))
+
+    def radius(
+        self, parallel: bool = False, workers: Optional[int] = None
+    ) -> int:
+        return int(self._native.radius(parallel=parallel, workers=workers))
+
+    def louvain_communities(
+        self, resolution: float = 1.0, max_iter: int = 20
+    ) -> Dict[str, Any]:
+        return dict(
+            self._native.louvain_communities(resolution=resolution, max_iter=max_iter)
+        )
+
+    def label_propagation_communities(self, max_iter: int = 15) -> List[List[int]]:
+        return list(self._native.label_propagation_communities(max_iter=max_iter))
+
+    def max_flow(self, source: int, sink: int) -> float:
+        return float(self._native.max_flow(int(source), int(sink)))
+
+    def subgraph(self, nodes: Sequence[int]) -> CsrGraph:
+        sub_native, kept = self._native.induced_subgraph([int(x) for x in nodes])
+        return CsrGraph._from_native(
+            sub_native, id_to_label=kept, label_to_id={lbl: i for i, lbl in enumerate(kept)}
+        )
+
+    def ego_graph(self, center: int, radius: int = 1) -> CsrGraph:
+        sub_native, kept = self._native.ego_graph(int(center), int(radius))
+        return CsrGraph._from_native(
+            sub_native, id_to_label=kept, label_to_id={lbl: i for i, lbl in enumerate(kept)}
+        )
+
+    def to_csv(self, path: Union[str, Path], header: bool = True) -> None:
+        self._native.export_csv(str(path), header=header)
+
+    def to_json(self, path: Union[str, Path]) -> None:
+        self._native.export_json(str(path))
 
     def bridges(self) -> List[Tuple[int, int]]:
         return list(self._native.bridges())
@@ -348,9 +470,13 @@ class CsrGraph(_IndexedAlgorithmsMixin):
 
     @classmethod
     def from_edges(
-        cls, num_nodes: int, edges: Iterable[Tuple[Any, ...]], directed: bool = False
+        cls,
+        num_nodes: int,
+        edges: Any,
+        directed: bool = False,
+        weights: Any = None,
     ) -> CsrGraph:
-        return cls(NativeCsrGraph.from_edges(num_nodes, directed, edges))
+        return cls(NativeCsrGraph.from_edges(num_nodes, directed, edges, weights=weights))
 
     def _decode_id(self, nid: int) -> Any:
         if self._id_to_label is not None and 0 <= nid < len(self._id_to_label):
@@ -434,8 +560,8 @@ class IndexedGraph(_IndexedAlgorithmsMixin):
     def add_edge(self, u: int, v: int, weight: Optional[float] = None) -> bool:
         return bool(self._native.add_edge(int(u), int(v), weight))
 
-    def add_edges_from(self, edges: Any) -> int:
-        return int(self._native.add_edges_from(edges))
+    def add_edges_from(self, edges: Any, weights: Any = None) -> int:
+        return int(self._native.add_edges_from(edges, weights=weights))
 
     def remove_edge(self, u: int, v: int) -> None:
         self._native.remove_edge(int(u), int(v))
@@ -744,10 +870,12 @@ class _LabelledGraph(_BaseGraphView):
             if i < len(self._id_to_label) and self._id_to_label[i] is not None
         }
 
-    def connected_components(self) -> List[List[Any]]:
+    def connected_components(
+        self, parallel: bool = False, workers: Optional[int] = None
+    ) -> List[List[Any]]:
         return [
             [self._id_to_label[i] for i in comp]
-            for comp in self._native.connected_components()
+            for comp in self._native.connected_components(parallel=parallel, workers=workers)
         ]
 
     def weakly_connected_components(self) -> List[List[Any]]:
@@ -767,11 +895,25 @@ class _LabelledGraph(_BaseGraphView):
         alpha: float = 0.85,
         max_iter: int = 100,
         tol: float = 1e-6,
+        weighted: bool = False,
+        personalization: Optional[Dict[Any, float]] = None,
         parallel: bool = False,
         workers: Optional[int] = None,
     ) -> Dict[Any, float]:
+        pers_vec = None
+        if personalization is not None:
+            pers_vec = [0.0] * len(self._id_to_label)
+            for lbl, val in personalization.items():
+                if lbl in self._label_to_id:
+                    pers_vec[self._label_to_id[lbl]] = float(val)
         res = self._native.pagerank(
-            alpha=alpha, max_iter=max_iter, tol=tol, parallel=parallel, workers=workers
+            alpha=alpha,
+            max_iter=max_iter,
+            tol=tol,
+            weighted=weighted,
+            personalization=pers_vec,
+            parallel=parallel,
+            workers=workers,
         )
         return {
             self._id_to_label[i]: score
@@ -832,8 +974,10 @@ class _LabelledGraph(_BaseGraphView):
     def has_cycle(self) -> bool:
         return bool(self._native.has_cycle())
 
-    def clustering_coefficients(self) -> Dict[Any, float]:
-        scores = self._native.clustering_coefficients()
+    def clustering_coefficients(
+        self, parallel: bool = False, workers: Optional[int] = None
+    ) -> Dict[Any, float]:
+        scores = self._native.clustering_coefficients(parallel=parallel, workers=workers)
         return {
             self._id_to_label[i]: s
             for i, s in enumerate(scores)
@@ -842,6 +986,112 @@ class _LabelledGraph(_BaseGraphView):
 
     def average_clustering(self) -> float:
         return float(self._native.average_clustering())
+
+    def triangles(self) -> Dict[Any, int]:
+        counts = self._native.triangles()
+        return {
+            self._id_to_label[i]: int(c)
+            for i, c in enumerate(counts)
+            if i < len(self._id_to_label) and self._id_to_label[i] is not None
+        }
+
+    def total_triangles(self) -> int:
+        return int(self._native.total_triangles())
+
+    def transitivity(self) -> float:
+        return float(self._native.transitivity())
+
+    def density(self) -> float:
+        return float(self._native.density())
+
+    def core_number(self) -> Dict[Any, int]:
+        cores = self._native.core_number()
+        return {
+            self._id_to_label[i]: int(c)
+            for i, c in enumerate(cores)
+            if i < len(self._id_to_label) and self._id_to_label[i] is not None
+        }
+
+    def is_bipartite(self) -> Optional[Dict[Any, int]]:
+        raw = self._native.is_bipartite()
+        if raw is None:
+            return None
+        return {
+            self._id_to_label[i]: int(c)
+            for i, c in enumerate(raw)
+            if i < len(self._id_to_label) and self._id_to_label[i] is not None
+        }
+
+    def louvain_communities(
+        self, resolution: float = 1.0, max_iter: int = 20
+    ) -> Dict[str, Any]:
+        raw = self._native.louvain_communities(resolution=resolution, max_iter=max_iter)
+        return {
+            "communities": [[self._id_to_label[i] for i in c] for c in raw["communities"]],
+            "modularity": float(raw["modularity"]),
+        }
+
+    def label_propagation_communities(self, max_iter: int = 15) -> List[List[Any]]:
+        return [
+            [self._id_to_label[i] for i in c]
+            for c in self._native.label_propagation_communities(max_iter=max_iter)
+        ]
+
+    def max_flow(self, source: Any, sink: Any) -> float:
+        return float(
+            self._native.max_flow(
+                self._encode_existing_id(source), self._encode_existing_id(sink)
+            )
+        )
+
+    def dag_longest_path(self) -> Dict[str, Any]:
+        raw = self._native.dag_longest_path()
+        return {
+            "length": float(raw["length"]),
+            "path": [self._id_to_label[i] for i in raw["path"]],
+        }
+
+    def subgraph(self, nodes: Sequence[Any]) -> CsrGraph:
+        ids = [self._encode_existing_id(n) for n in nodes]
+        sub_native, kept = self._native.induced_subgraph(ids)
+        labels = [self._id_to_label[i] for i in kept]
+        return CsrGraph._from_native(
+            sub_native,
+            id_to_label=labels,
+            label_to_id={lbl: idx for idx, lbl in enumerate(labels)},
+        )
+
+    def ego_graph(self, center: Any, radius: int = 1) -> CsrGraph:
+        sub_native, kept = self._native.ego_graph(
+            self._encode_existing_id(center), int(radius)
+        )
+        labels = [self._id_to_label[i] for i in kept]
+        return CsrGraph._from_native(
+            sub_native,
+            id_to_label=labels,
+            label_to_id={lbl: idx for idx, lbl in enumerate(labels)},
+        )
+
+    def average_shortest_path_length(
+        self, weighted: bool = False, parallel: bool = False, workers: Optional[int] = None
+    ) -> float:
+        return float(
+            self._native.average_shortest_path_length(
+                weighted=weighted, parallel=parallel, workers=workers
+            )
+        )
+
+    def diameter(self, parallel: bool = False, workers: Optional[int] = None) -> int:
+        return int(self._native.diameter(parallel=parallel, workers=workers))
+
+    def radius(self, parallel: bool = False, workers: Optional[int] = None) -> int:
+        return int(self._native.radius(parallel=parallel, workers=workers))
+
+    def to_csv(self, path: Union[str, Path], header: bool = True) -> None:
+        self._native.export_csv(str(path), header=header)
+
+    def to_json(self, path: Union[str, Path]) -> None:
+        self._native.export_json(str(path))
 
     def bridges(self) -> List[Tuple[Any, Any]]:
         return [
@@ -983,3 +1233,17 @@ def load(
     if kind == "csr":
         return CsrGraph(native)
     return IndexedGraph._from_native(native)
+
+
+def from_csv(
+    path: Union[str, Path], directed: bool = False, has_header: bool = True
+) -> IndexedGraph:
+    """Loads a CSV edge list (`source,target[,weight]`) directly in Rust."""
+    return IndexedGraph._from_native(
+        import_csv_native(str(path), directed=directed, has_header=has_header)
+    )
+
+
+def from_json(path: Union[str, Path]) -> CsrGraph:
+    """Loads a KernGraph JSON file directly in Rust."""
+    return CsrGraph(import_json_native(str(path)))

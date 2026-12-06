@@ -19,6 +19,7 @@ pub struct CsrGraph {
     weights: Option<Vec<f64>>,
     in_degrees: Option<Vec<u32>>,
     node_props: TypedPropertyStore,
+    sorted: bool,
 }
 
 impl CsrGraph {
@@ -88,6 +89,14 @@ impl CsrGraph {
             None
         };
 
+        let mut sorted = true;
+        for u in 0..num_nodes {
+            if !destinations[offsets[u]..offsets[u + 1]].is_sorted() {
+                sorted = false;
+                break;
+            }
+        }
+
         Ok(Self {
             directed,
             num_nodes,
@@ -97,6 +106,7 @@ impl CsrGraph {
             weights,
             in_degrees,
             node_props,
+            sorted,
         })
     }
 
@@ -151,6 +161,31 @@ impl CsrGraph {
             }
         }
 
+        let mut sorted = true;
+        for u in 0..n {
+            let start = offsets[u];
+            let end = offsets[u + 1];
+            if end - start > 1 && !destinations[start..end].is_sorted() {
+                if let Some(ref mut ws) = weights {
+                    let mut pairs: Vec<(NodeId, f64)> = destinations[start..end]
+                        .iter()
+                        .copied()
+                        .zip(ws[start..end].iter().copied())
+                        .collect();
+                    pairs.sort_unstable_by_key(|p| p.0);
+                    for (idx, (nid, w)) in pairs.into_iter().enumerate() {
+                        destinations[start + idx] = nid;
+                        ws[start + idx] = w;
+                    }
+                } else {
+                    destinations[start..end].sort_unstable();
+                }
+            }
+            if !destinations[start..end].is_sorted() {
+                sorted = false;
+            }
+        }
+
         let node_props = graph
             .node_properties()
             .cloned()
@@ -165,6 +200,7 @@ impl CsrGraph {
             weights,
             in_degrees,
             node_props,
+            sorted,
         }
     }
 
@@ -233,6 +269,27 @@ impl CsrGraph {
             }
         }
 
+        for u in 0..num_nodes {
+            let start = offsets[u];
+            let end = offsets[u + 1];
+            if end - start > 1 {
+                if let Some(ref mut ws) = weights {
+                    let mut pairs: Vec<(NodeId, f64)> = destinations[start..end]
+                        .iter()
+                        .copied()
+                        .zip(ws[start..end].iter().copied())
+                        .collect();
+                    pairs.sort_unstable_by_key(|p| p.0);
+                    for (idx, (nid, w)) in pairs.into_iter().enumerate() {
+                        destinations[start + idx] = nid;
+                        ws[start + idx] = w;
+                    }
+                } else {
+                    destinations[start..end].sort_unstable();
+                }
+            }
+        }
+
         let in_degrees = if directed {
             let mut in_deg = vec![0u32; num_nodes];
             for &dst in &destinations {
@@ -252,6 +309,7 @@ impl CsrGraph {
             weights,
             in_degrees,
             node_props: TypedPropertyStore::new(num_nodes),
+            sorted: true,
         })
     }
 
@@ -340,7 +398,13 @@ impl CsrGraph {
             weights: rev_weights,
             in_degrees,
             node_props: self.node_props.clone(),
+            sorted: true,
         }
+    }
+
+    #[inline]
+    pub fn is_sorted(&self) -> bool {
+        self.sorted
     }
 }
 
@@ -444,7 +508,12 @@ impl GraphView for CsrGraph {
         if !self.has_node(u) || !self.has_node(v) {
             return false;
         }
-        self.neighbors_slice(u).contains(&v)
+        let nbrs = self.neighbors_slice(u);
+        if self.sorted {
+            nbrs.binary_search(&v).is_ok()
+        } else {
+            nbrs.contains(&v)
+        }
     }
 
     fn edge_weight(&self, u: NodeId, v: NodeId) -> Option<f64> {
@@ -453,7 +522,12 @@ impl GraphView for CsrGraph {
         }
         let start = self.offsets[u.as_usize()];
         let end = self.offsets[u.as_usize() + 1];
-        let pos = self.destinations[start..end].iter().position(|&x| x == v)?;
+        let nbrs = &self.destinations[start..end];
+        let pos = if self.sorted {
+            nbrs.binary_search(&v).ok()?
+        } else {
+            nbrs.iter().position(|&x| x == v)?
+        };
         Some(self.weights.as_ref().map_or(1.0, |w| w[start + pos]))
     }
 

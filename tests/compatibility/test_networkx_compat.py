@@ -39,3 +39,20 @@ def test_networkx_roundtrip_and_algorithm_parity():
     nx_bridges = {tuple(sorted(e)) for e in nx.bridges(nxg)}
     kg_bridges = {tuple(sorted(e)) for e in kgg.bridges()}
     assert kg_bridges == nx_bridges
+
+    # Weighted PageRank parity
+    nx_wpr = nx.pagerank(nxg, alpha=0.85, tol=1e-7, weight="weight")
+    kg_wpr = kgg.pagerank(alpha=0.85, max_iter=200, tol=1e-8, weighted=True)
+    for node, score in nx_wpr.items():
+        assert kg_wpr[node] == pytest.approx(score, abs=1e-4)
+
+    # Triangles, transitivity, density, k-core, diameter, avg shortest path parity
+    assert kgg.triangles() == nx.triangles(nxg)
+    assert kgg.transitivity() == pytest.approx(nx.transitivity(nxg), abs=1e-6)
+    assert kgg.density() == pytest.approx(nx.density(nxg), abs=1e-9)
+    assert kgg.core_number() == nx.core_number(nxg)
+    assert kgg.diameter() == nx.diameter(nxg)
+    assert kgg.radius() == nx.radius(nxg)
+    assert kgg.average_shortest_path_length() == pytest.approx(
+        nx.average_shortest_path_length(nxg), abs=1e-6
+    )

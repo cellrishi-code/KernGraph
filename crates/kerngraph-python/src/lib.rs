@@ -6,8 +6,8 @@ use std::path::PathBuf;
 
 use kerngraph_core::{CsrGraph, GraphView, MutableGraph, NodeId};
 use kerngraph_storage::{
-    load_snapshot, replay_wal, save_csr, save_mutable, snapshot_metadata_json, GraphTransaction,
-    LoadedGraph, MmapCsrGraph,
+    import_csv, import_json, load_snapshot, replay_wal, save_csr, save_mutable,
+    snapshot_metadata_json, GraphTransaction, LoadedGraph, MmapCsrGraph,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -132,8 +132,14 @@ macro_rules! impl_graph_pymethods {
                 ops::py_bellman_ford(py, &self.inner, source)
             }
 
-            fn connected_components(&self, py: Python<'_>) -> Vec<Vec<u32>> {
-                ops::py_connected_components(py, &self.inner)
+            #[pyo3(signature = (parallel=false, workers=None))]
+            fn connected_components(
+                &self,
+                py: Python<'_>,
+                parallel: bool,
+                workers: Option<usize>,
+            ) -> Vec<Vec<u32>> {
+                ops::py_connected_components(py, &self.inner, parallel, workers)
             }
 
             fn weakly_connected_components(&self, py: Python<'_>) -> Vec<Vec<u32>> {
@@ -144,34 +150,51 @@ macro_rules! impl_graph_pymethods {
                 ops::py_strongly_connected_components(py, &self.inner)
             }
 
-            #[pyo3(signature = (alpha=0.85, max_iter=100, tol=1e-6, parallel=false, workers=None))]
+            #[pyo3(signature = (alpha=0.85, max_iter=100, tol=1e-6, weighted=false, personalization=None, parallel=false, workers=None, raw_bytes=false))]
+            #[allow(clippy::too_many_arguments)]
             fn pagerank(
                 &self,
                 py: Python<'_>,
                 alpha: f64,
                 max_iter: usize,
                 tol: f64,
+                weighted: bool,
+                personalization: Option<Vec<f64>>,
                 parallel: bool,
                 workers: Option<usize>,
+                raw_bytes: bool,
             ) -> PyResult<Py<PyDict>> {
-                ops::py_pagerank(py, &self.inner, alpha, max_iter, tol, parallel, workers)
+                ops::py_pagerank(
+                    py,
+                    &self.inner,
+                    alpha,
+                    max_iter,
+                    tol,
+                    weighted,
+                    personalization,
+                    parallel,
+                    workers,
+                    raw_bytes,
+                )
             }
 
-            fn degree_centrality(&self, py: Python<'_>) -> Vec<f64> {
-                ops::py_degree_centrality(py, &self.inner)
+            #[pyo3(signature = (raw_bytes=false))]
+            fn degree_centrality(&self, py: Python<'_>, raw_bytes: bool) -> PyResult<Py<PyAny>> {
+                ops::py_degree_centrality(py, &self.inner, raw_bytes)
             }
 
-            #[pyo3(signature = (parallel=false, workers=None))]
+            #[pyo3(signature = (parallel=false, workers=None, raw_bytes=false))]
             fn closeness_centrality(
                 &self,
                 py: Python<'_>,
                 parallel: bool,
                 workers: Option<usize>,
-            ) -> Vec<f64> {
-                ops::py_closeness_centrality(py, &self.inner, parallel, workers)
+                raw_bytes: bool,
+            ) -> PyResult<Py<PyAny>> {
+                ops::py_closeness_centrality(py, &self.inner, parallel, workers, raw_bytes)
             }
 
-            #[pyo3(signature = (normalized=true, weighted=false, parallel=false, workers=None))]
+            #[pyo3(signature = (normalized=true, weighted=false, parallel=false, workers=None, raw_bytes=false))]
             fn betweenness_centrality(
                 &self,
                 py: Python<'_>,
@@ -179,9 +202,10 @@ macro_rules! impl_graph_pymethods {
                 weighted: bool,
                 parallel: bool,
                 workers: Option<usize>,
-            ) -> Vec<f64> {
+                raw_bytes: bool,
+            ) -> PyResult<Py<PyAny>> {
                 ops::py_betweenness_centrality(
-                    py, &self.inner, normalized, weighted, parallel, workers,
+                    py, &self.inner, normalized, weighted, parallel, workers, raw_bytes,
                 )
             }
 
@@ -202,12 +226,141 @@ macro_rules! impl_graph_pymethods {
                 ops::py_has_cycle(py, &self.inner)
             }
 
-            fn clustering_coefficients(&self, py: Python<'_>) -> Vec<f64> {
-                ops::py_clustering_coefficients(py, &self.inner)
+            fn dag_longest_path(&self, py: Python<'_>) -> PyResult<Py<PyDict>> {
+                ops::py_dag_longest_path(py, &self.inner)
+            }
+
+            #[pyo3(signature = (parallel=false, workers=None, raw_bytes=false))]
+            fn clustering_coefficients(
+                &self,
+                py: Python<'_>,
+                parallel: bool,
+                workers: Option<usize>,
+                raw_bytes: bool,
+            ) -> PyResult<Py<PyAny>> {
+                ops::py_clustering_coefficients(py, &self.inner, parallel, workers, raw_bytes)
             }
 
             fn average_clustering(&self, py: Python<'_>) -> f64 {
                 ops::py_average_clustering(py, &self.inner)
+            }
+
+            #[pyo3(signature = (raw_bytes=false))]
+            fn triangles(&self, py: Python<'_>, raw_bytes: bool) -> PyResult<Py<PyAny>> {
+                ops::py_triangles(py, &self.inner, raw_bytes)
+            }
+
+            fn total_triangles(&self, py: Python<'_>) -> PyResult<u64> {
+                ops::py_total_triangles(py, &self.inner)
+            }
+
+            fn transitivity(&self, py: Python<'_>) -> PyResult<f64> {
+                ops::py_transitivity(py, &self.inner)
+            }
+
+            fn density(&self, py: Python<'_>) -> f64 {
+                ops::py_density(py, &self.inner)
+            }
+
+            #[pyo3(signature = (raw_bytes=false))]
+            fn core_number(&self, py: Python<'_>, raw_bytes: bool) -> PyResult<Py<PyAny>> {
+                ops::py_core_number(py, &self.inner, raw_bytes)
+            }
+
+            fn is_bipartite(&self, py: Python<'_>) -> Option<Vec<u8>> {
+                ops::py_is_bipartite(py, &self.inner)
+            }
+
+            #[pyo3(signature = (weighted=false, parallel=false, workers=None))]
+            fn all_pairs_shortest_path(
+                &self,
+                py: Python<'_>,
+                weighted: bool,
+                parallel: bool,
+                workers: Option<usize>,
+            ) -> Vec<Vec<f64>> {
+                ops::py_all_pairs_shortest_path(py, &self.inner, weighted, parallel, workers)
+            }
+
+            #[pyo3(signature = (weighted=false, parallel=false, workers=None))]
+            fn average_shortest_path_length(
+                &self,
+                py: Python<'_>,
+                weighted: bool,
+                parallel: bool,
+                workers: Option<usize>,
+            ) -> f64 {
+                ops::py_average_shortest_path_length(py, &self.inner, weighted, parallel, workers)
+            }
+
+            #[pyo3(signature = (parallel=false, workers=None))]
+            fn diameter(
+                &self,
+                py: Python<'_>,
+                parallel: bool,
+                workers: Option<usize>,
+            ) -> usize {
+                ops::py_diameter(py, &self.inner, parallel, workers)
+            }
+
+            #[pyo3(signature = (parallel=false, workers=None))]
+            fn radius(
+                &self,
+                py: Python<'_>,
+                parallel: bool,
+                workers: Option<usize>,
+            ) -> usize {
+                ops::py_radius(py, &self.inner, parallel, workers)
+            }
+
+            #[pyo3(signature = (resolution=1.0, max_iter=20))]
+            fn louvain_communities(
+                &self,
+                py: Python<'_>,
+                resolution: f64,
+                max_iter: usize,
+            ) -> PyResult<Py<PyDict>> {
+                ops::py_louvain_communities(py, &self.inner, resolution, max_iter)
+            }
+
+            #[pyo3(signature = (max_iter=15))]
+            fn label_propagation_communities(
+                &self,
+                py: Python<'_>,
+                max_iter: usize,
+            ) -> Vec<Vec<u32>> {
+                ops::py_label_propagation_communities(py, &self.inner, max_iter)
+            }
+
+            fn max_flow(&self, py: Python<'_>, source: i64, sink: i64) -> PyResult<f64> {
+                ops::py_dinic_max_flow(py, &self.inner, source, sink)
+            }
+
+            fn induced_subgraph(
+                &self,
+                py: Python<'_>,
+                nodes: Vec<i64>,
+            ) -> PyResult<(NativeCsrGraph, Vec<u32>)> {
+                ops::py_induced_subgraph(py, &self.inner, nodes)
+            }
+
+            #[pyo3(signature = (center, radius=1))]
+            fn ego_graph(
+                &self,
+                py: Python<'_>,
+                center: i64,
+                radius: usize,
+            ) -> PyResult<(NativeCsrGraph, Vec<u32>)> {
+                ops::py_ego_graph(py, &self.inner, center, radius)
+            }
+
+            #[pyo3(signature = (path, header=true))]
+            fn export_csv(&self, py: Python<'_>, path: PathBuf, header: bool) -> PyResult<()> {
+                ops::py_export_csv(py, &self.inner, &path, header)
+            }
+
+            fn export_json(&self, py: Python<'_>, path: PathBuf) -> PyResult<()> {
+                ops::py_export_json(py, &self.inner, &path)
             }
 
             fn bridges(&self, py: Python<'_>) -> PyResult<Vec<(u32, u32)>> {
@@ -352,8 +505,14 @@ impl_graph_pymethods!(NativeMutableGraph, {
             .map_err(graph_err_to_py)
     }
 
-    fn add_edges_from(&mut self, py: Python<'_>, edges: &Bound<'_, PyAny>) -> PyResult<usize> {
-        match extract_edges(py, edges)? {
+    #[pyo3(signature = (edges, weights=None))]
+    fn add_edges_from(
+        &mut self,
+        py: Python<'_>,
+        edges: &Bound<'_, PyAny>,
+        weights: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<usize> {
+        match extract_edges(py, edges, weights)? {
             ExtractedEdges::Unweighted(list) => py
                 .detach(|| self.inner.add_edges_from(list))
                 .map_err(graph_err_to_py),
@@ -495,14 +654,15 @@ pub struct NativeCsrGraph {
 
 impl_graph_pymethods!(NativeCsrGraph, {
     #[staticmethod]
-    #[pyo3(signature = (num_nodes, directed, edges))]
+    #[pyo3(signature = (num_nodes, directed, edges, weights=None))]
     fn from_edges(
         py: Python<'_>,
         num_nodes: usize,
         directed: bool,
         edges: &Bound<'_, PyAny>,
+        weights: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
-        let inner = match extract_edges(py, edges)? {
+        let inner = match extract_edges(py, edges, weights)? {
             ExtractedEdges::Unweighted(list) => {
                 py.detach(|| CsrGraph::from_edges(num_nodes, directed, &list, None))
             }
@@ -654,12 +814,36 @@ fn edge_bundle_controls_native(
     ops::py_edge_bundle_controls(&xs, &ys, &edges, strength)
 }
 
+#[pyfunction]
+#[pyo3(signature = (path, directed=false, has_header=true))]
+fn import_csv_native(
+    py: Python<'_>,
+    path: PathBuf,
+    directed: bool,
+    has_header: bool,
+) -> PyResult<NativeMutableGraph> {
+    let inner = py
+        .detach(|| import_csv(&path, directed, has_header))
+        .map_err(storage_err_to_py)?;
+    Ok(NativeMutableGraph { inner })
+}
+
+#[pyfunction]
+fn import_json_native(py: Python<'_>, path: PathBuf) -> PyResult<NativeCsrGraph> {
+    let inner = py
+        .detach(|| import_json(&path))
+        .map_err(storage_err_to_py)?;
+    Ok(NativeCsrGraph { inner })
+}
+
 #[pymodule]
 fn _kerngraph(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<NativeMutableGraph>()?;
     m.add_class::<NativeCsrGraph>()?;
     m.add_class::<NativeMmapGraph>()?;
     m.add_function(wrap_pyfunction!(load_snapshot_native, m)?)?;
+    m.add_function(wrap_pyfunction!(import_csv_native, m)?)?;
+    m.add_function(wrap_pyfunction!(import_json_native, m)?)?;
     m.add_function(wrap_pyfunction!(edge_bundle_controls_native, m)?)?;
     Ok(())
 }

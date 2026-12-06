@@ -1,14 +1,22 @@
+use std::path::Path;
+
 use kerngraph_core::algorithms::{
-    articulation_points, average_clustering, bellman_ford, betweenness_centrality, bfs, bridges,
-    closeness_centrality, connected_components, degree_centrality, dfs, dijkstra_path,
-    dijkstra_with_workspace, has_cycle, kruskal_mst, local_clustering_coefficients, pagerank,
-    pagerank_parallel, prim_mst, strongly_connected_components, topological_sort,
-    unweighted_shortest_path, weakly_connected_components,
+    all_pairs_shortest_path, articulation_points, average_clustering,
+    average_shortest_path_length, bellman_ford, betweenness_centrality, bfs, bridges,
+    closeness_centrality, connected_components, connected_components_parallel, core_number,
+    dag_longest_path, degree_centrality, density, dfs, diameter, dijkstra_path,
+    dijkstra_with_workspace, dinic_max_flow, ego_graph, has_cycle, induced_subgraph, is_bipartite,
+    kruskal_mst, label_propagation_communities, local_clustering_coefficients,
+    local_clustering_coefficients_parallel, louvain_communities, pagerank_ex,
+    pagerank_parallel_ex, prim_mst, radius, strongly_connected_components, topological_sort,
+    total_triangles, transitivity, triangles, unweighted_shortest_path,
+    weakly_connected_components,
 };
 use kerngraph_core::{
     GraphView, NodeId, ShortestPathWorkspace, TraversalWorkspace,
 };
 use kerngraph_query::{compile_query, execute_compiled};
+use kerngraph_storage::{export_csv, export_json};
 use kerngraph_viz::{
     aggregate_by_community, compute_layout, edge_bundle_controls, lod_select, sample_graph,
     LayoutConfig, LayoutKind, SamplingStrategy,
@@ -18,9 +26,10 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 
 use crate::conversion::{
-    build_query_spec_from_py, memory_report_to_dict, py_to_node_id, query_result_to_py,
+    build_query_spec_from_py, f64_vec_to_py_bytes, memory_report_to_dict, py_to_node_id,
+    query_result_to_py, u32_vec_to_py_bytes, u64_vec_to_py_bytes,
 };
-use crate::errors::{graph_err_to_py, query_err_to_py, viz_err_to_py};
+use crate::errors::{graph_err_to_py, query_err_to_py, storage_err_to_py, viz_err_to_py};
 
 pub fn py_bfs<G: GraphView>(py: Python<'_>, graph: &G, source: i64) -> PyResult<Py<PyDict>> {
     let s = py_to_node_id(source)?;
@@ -145,8 +154,19 @@ pub fn py_bellman_ford<G: GraphView>(
     Ok(d.unbind())
 }
 
-pub fn py_connected_components<G: GraphView>(py: Python<'_>, graph: &G) -> Vec<Vec<u32>> {
-    let comps = py.detach(|| connected_components(graph));
+pub fn py_connected_components<G: GraphView>(
+    py: Python<'_>,
+    graph: &G,
+    parallel: bool,
+    workers: Option<usize>,
+) -> Vec<Vec<u32>> {
+    let comps = py.detach(|| {
+        if parallel {
+            connected_components_parallel(graph, workers)
+        } else {
+            connected_components(graph)
+        }
+    });
     comps
         .into_iter()
         .map(|c| c.into_iter().map(|n| n.as_u32()).collect())
@@ -175,31 +195,49 @@ pub fn py_strongly_connected_components<G: GraphView>(
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn py_pagerank<G: GraphView>(
     py: Python<'_>,
     graph: &G,
     alpha: f64,
     max_iter: usize,
     tol: f64,
+    weighted: bool,
+    personalization: Option<Vec<f64>>,
     parallel: bool,
     workers: Option<usize>,
+    raw_bytes: bool,
 ) -> PyResult<Py<PyDict>> {
     let res = py.detach(|| {
+        let p_ref = personalization.as_deref();
         if parallel {
-            pagerank_parallel(graph, alpha, max_iter, tol, workers)
+            pagerank_parallel_ex(graph, alpha, max_iter, tol, weighted, p_ref, workers)
         } else {
-            pagerank(graph, alpha, max_iter, tol)
+            pagerank_ex(graph, alpha, max_iter, tol, weighted, p_ref)
         }
     });
     let d = PyDict::new(py);
-    d.set_item("scores", res.scores)?;
+    if raw_bytes {
+        d.set_item("scores_bytes", f64_vec_to_py_bytes(py, &res.scores))?;
+    } else {
+        d.set_item("scores", res.scores)?;
+    }
     d.set_item("iterations", res.iterations)?;
     d.set_item("converged", res.converged)?;
     Ok(d.unbind())
 }
 
-pub fn py_degree_centrality<G: GraphView>(py: Python<'_>, graph: &G) -> Vec<f64> {
-    py.detach(|| degree_centrality(graph))
+pub fn py_degree_centrality<G: GraphView>(
+    py: Python<'_>,
+    graph: &G,
+    raw_bytes: bool,
+) -> PyResult<Py<PyAny>> {
+    let scores = py.detach(|| degree_centrality(graph));
+    if raw_bytes {
+        Ok(f64_vec_to_py_bytes(py, &scores).into_any())
+    } else {
+        Ok(scores.into_pyobject(py)?.into_any().unbind())
+    }
 }
 
 pub fn py_closeness_centrality<G: GraphView>(
@@ -207,8 +245,14 @@ pub fn py_closeness_centrality<G: GraphView>(
     graph: &G,
     parallel: bool,
     workers: Option<usize>,
-) -> Vec<f64> {
-    py.detach(|| closeness_centrality(graph, parallel, workers))
+    raw_bytes: bool,
+) -> PyResult<Py<PyAny>> {
+    let scores = py.detach(|| closeness_centrality(graph, parallel, workers));
+    if raw_bytes {
+        Ok(f64_vec_to_py_bytes(py, &scores).into_any())
+    } else {
+        Ok(scores.into_pyobject(py)?.into_any().unbind())
+    }
 }
 
 pub fn py_betweenness_centrality<G: GraphView>(
@@ -218,8 +262,15 @@ pub fn py_betweenness_centrality<G: GraphView>(
     weighted: bool,
     parallel: bool,
     workers: Option<usize>,
-) -> Vec<f64> {
-    py.detach(|| betweenness_centrality(graph, normalized, weighted, parallel, workers))
+    raw_bytes: bool,
+) -> PyResult<Py<PyAny>> {
+    let scores =
+        py.detach(|| betweenness_centrality(graph, normalized, weighted, parallel, workers));
+    if raw_bytes {
+        Ok(f64_vec_to_py_bytes(py, &scores).into_any())
+    } else {
+        Ok(scores.into_pyobject(py)?.into_any().unbind())
+    }
 }
 
 pub fn py_mst<G: GraphView>(
@@ -258,12 +309,211 @@ pub fn py_has_cycle<G: GraphView>(py: Python<'_>, graph: &G) -> bool {
     py.detach(|| has_cycle(graph))
 }
 
-pub fn py_clustering_coefficients<G: GraphView>(py: Python<'_>, graph: &G) -> Vec<f64> {
-    py.detach(|| local_clustering_coefficients(graph))
+pub fn py_clustering_coefficients<G: GraphView>(
+    py: Python<'_>,
+    graph: &G,
+    parallel: bool,
+    workers: Option<usize>,
+    raw_bytes: bool,
+) -> PyResult<Py<PyAny>> {
+    let scores = py.detach(|| {
+        if parallel {
+            local_clustering_coefficients_parallel(graph, workers)
+        } else {
+            local_clustering_coefficients(graph)
+        }
+    });
+    if raw_bytes {
+        Ok(f64_vec_to_py_bytes(py, &scores).into_any())
+    } else {
+        Ok(scores.into_pyobject(py)?.into_any().unbind())
+    }
 }
 
 pub fn py_average_clustering<G: GraphView>(py: Python<'_>, graph: &G) -> f64 {
     py.detach(|| average_clustering(graph))
+}
+
+pub fn py_triangles<G: GraphView>(
+    py: Python<'_>,
+    graph: &G,
+    raw_bytes: bool,
+) -> PyResult<Py<PyAny>> {
+    let counts = py.detach(|| triangles(graph)).map_err(graph_err_to_py)?;
+    if raw_bytes {
+        Ok(u64_vec_to_py_bytes(py, &counts).into_any())
+    } else {
+        Ok(counts.into_pyobject(py)?.into_any().unbind())
+    }
+}
+
+pub fn py_total_triangles<G: GraphView>(py: Python<'_>, graph: &G) -> PyResult<u64> {
+    py.detach(|| total_triangles(graph))
+        .map_err(graph_err_to_py)
+}
+
+pub fn py_transitivity<G: GraphView>(py: Python<'_>, graph: &G) -> PyResult<f64> {
+    py.detach(|| transitivity(graph)).map_err(graph_err_to_py)
+}
+
+pub fn py_density<G: GraphView>(py: Python<'_>, graph: &G) -> f64 {
+    py.detach(|| density(graph))
+}
+
+pub fn py_core_number<G: GraphView>(
+    py: Python<'_>,
+    graph: &G,
+    raw_bytes: bool,
+) -> PyResult<Py<PyAny>> {
+    let cores = py.detach(|| core_number(graph));
+    if raw_bytes {
+        Ok(u32_vec_to_py_bytes(py, &cores).into_any())
+    } else {
+        Ok(cores.into_pyobject(py)?.into_any().unbind())
+    }
+}
+
+pub fn py_is_bipartite<G: GraphView>(py: Python<'_>, graph: &G) -> Option<Vec<u8>> {
+    py.detach(|| is_bipartite(graph))
+}
+
+pub fn py_all_pairs_shortest_path<G: GraphView>(
+    py: Python<'_>,
+    graph: &G,
+    weighted: bool,
+    parallel: bool,
+    workers: Option<usize>,
+) -> Vec<Vec<f64>> {
+    py.detach(|| all_pairs_shortest_path(graph, weighted, parallel, workers))
+}
+
+pub fn py_average_shortest_path_length<G: GraphView>(
+    py: Python<'_>,
+    graph: &G,
+    weighted: bool,
+    parallel: bool,
+    workers: Option<usize>,
+) -> f64 {
+    py.detach(|| average_shortest_path_length(graph, weighted, parallel, workers))
+}
+
+pub fn py_diameter<G: GraphView>(
+    py: Python<'_>,
+    graph: &G,
+    parallel: bool,
+    workers: Option<usize>,
+) -> usize {
+    py.detach(|| diameter(graph, parallel, workers))
+}
+
+pub fn py_radius<G: GraphView>(
+    py: Python<'_>,
+    graph: &G,
+    parallel: bool,
+    workers: Option<usize>,
+) -> usize {
+    py.detach(|| radius(graph, parallel, workers))
+}
+
+pub fn py_louvain_communities<G: GraphView>(
+    py: Python<'_>,
+    graph: &G,
+    resolution: f64,
+    max_iter: usize,
+) -> PyResult<Py<PyDict>> {
+    let (comms, mod_q) = py.detach(|| louvain_communities(graph, resolution, max_iter));
+    let d = PyDict::new(py);
+    let list: Vec<Vec<u32>> = comms
+        .into_iter()
+        .map(|c| c.into_iter().map(|n| n.as_u32()).collect())
+        .collect();
+    d.set_item("communities", list)?;
+    d.set_item("modularity", mod_q)?;
+    Ok(d.unbind())
+}
+
+pub fn py_label_propagation_communities<G: GraphView>(
+    py: Python<'_>,
+    graph: &G,
+    max_iter: usize,
+) -> Vec<Vec<u32>> {
+    let comms = py.detach(|| label_propagation_communities(graph, max_iter));
+    comms
+        .into_iter()
+        .map(|c| c.into_iter().map(|n| n.as_u32()).collect())
+        .collect()
+}
+
+pub fn py_dinic_max_flow<G: GraphView>(
+    py: Python<'_>,
+    graph: &G,
+    source: i64,
+    sink: i64,
+) -> PyResult<f64> {
+    let s = py_to_node_id(source)?;
+    let t = py_to_node_id(sink)?;
+    py.detach(|| dinic_max_flow(graph, s, t))
+        .map_err(graph_err_to_py)
+}
+
+pub fn py_dag_longest_path<G: GraphView>(py: Python<'_>, graph: &G) -> PyResult<Py<PyDict>> {
+    let (w, path) = py
+        .detach(|| dag_longest_path(graph))
+        .map_err(graph_err_to_py)?;
+    let d = PyDict::new(py);
+    d.set_item("length", w)?;
+    let ids: Vec<u32> = path.into_iter().map(|n| n.as_u32()).collect();
+    d.set_item("path", ids)?;
+    Ok(d.unbind())
+}
+
+pub fn py_induced_subgraph<G: GraphView>(
+    py: Python<'_>,
+    graph: &G,
+    nodes: Vec<i64>,
+) -> PyResult<(crate::NativeCsrGraph, Vec<u32>)> {
+    let mut nids = Vec::with_capacity(nodes.len());
+    for nid in nodes {
+        nids.push(py_to_node_id(nid)?);
+    }
+    let (csr, kept) = py
+        .detach(|| induced_subgraph(graph, &nids))
+        .map_err(graph_err_to_py)?;
+    Ok((
+        crate::NativeCsrGraph { inner: csr },
+        kept.into_iter().map(|n| n.as_u32()).collect(),
+    ))
+}
+
+pub fn py_ego_graph<G: GraphView>(
+    py: Python<'_>,
+    graph: &G,
+    center: i64,
+    radius: usize,
+) -> PyResult<(crate::NativeCsrGraph, Vec<u32>)> {
+    let c = py_to_node_id(center)?;
+    let (csr, kept) = py
+        .detach(|| ego_graph(graph, c, radius))
+        .map_err(graph_err_to_py)?;
+    Ok((
+        crate::NativeCsrGraph { inner: csr },
+        kept.into_iter().map(|n| n.as_u32()).collect(),
+    ))
+}
+
+pub fn py_export_csv<G: GraphView>(
+    py: Python<'_>,
+    graph: &G,
+    path: &Path,
+    header: bool,
+) -> PyResult<()> {
+    py.detach(|| export_csv(graph, path, header))
+        .map_err(storage_err_to_py)
+}
+
+pub fn py_export_json<G: GraphView>(py: Python<'_>, graph: &G, path: &Path) -> PyResult<()> {
+    py.detach(|| export_json(graph, path))
+        .map_err(storage_err_to_py)
 }
 
 pub fn py_bridges<G: GraphView>(py: Python<'_>, graph: &G) -> PyResult<Vec<(u32, u32)>> {

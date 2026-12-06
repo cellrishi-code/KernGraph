@@ -1,8 +1,13 @@
 use kerngraph_core::algorithms::{
-    articulation_points, average_clustering, bellman_ford, betweenness_centrality, bfs, bridges,
-    closeness_centrality, connected_components, degree_centrality, dfs, dijkstra_path, has_cycle,
-    kruskal_mst, local_clustering_coefficients, pagerank, pagerank_parallel, prim_mst,
-    strongly_connected_components, topological_sort, unweighted_shortest_path,
+    all_pairs_shortest_path, articulation_points, astar_path, average_clustering,
+    average_shortest_path_length, bellman_ford, betweenness_centrality, bfs, bridges,
+    closeness_centrality, connected_components, connected_components_parallel, core_number,
+    dag_longest_path, degree_centrality, density, dfs, diameter, dijkstra_path, dinic_max_flow,
+    ego_graph, has_cycle, induced_subgraph, is_bipartite, kruskal_mst,
+    label_propagation_communities, local_clustering_coefficients,
+    local_clustering_coefficients_parallel, louvain_communities, pagerank, pagerank_ex,
+    pagerank_parallel, pagerank_parallel_ex, prim_mst, radius, strongly_connected_components,
+    topological_sort, total_triangles, transitivity, triangles, unweighted_shortest_path,
     weakly_connected_components,
 };
 use kerngraph_core::{
@@ -242,5 +247,119 @@ proptest! {
         let bfs_m = bfs(&g, n(0)).unwrap();
         let bfs_c = bfs(&csr, n(0)).unwrap();
         prop_assert_eq!(bfs_m.distances, bfs_c.distances);
+    }
+}
+
+#[test]
+fn triangles_kcore_density_bipartite_and_subgraphs() {
+    // 4-clique + tail edge (3-4)
+    let mut g = MutableGraph::new(5, false).unwrap();
+    g.add_edges_from([
+        (n(0), n(1)),
+        (n(0), n(2)),
+        (n(0), n(3)),
+        (n(1), n(2)),
+        (n(1), n(3)),
+        (n(2), n(3)),
+        (n(3), n(4)),
+    ])
+    .unwrap();
+    let csr = g.to_csr();
+    assert!(csr.is_sorted());
+
+    let tris = triangles(&csr).unwrap();
+    assert_eq!(tris, vec![3, 3, 3, 3, 0]);
+    assert_eq!(total_triangles(&csr).unwrap(), 4);
+    assert!(transitivity(&csr).unwrap() > 0.7);
+    assert!((density(&csr) - 0.7).abs() < 1e-9);
+
+    let cores = core_number(&csr);
+    assert_eq!(cores, vec![3, 3, 3, 3, 1]);
+
+    // Not bipartite (has triangle)
+    assert!(is_bipartite(&csr).is_none());
+
+    // Bipartite C4 cycle
+    let mut c4 = MutableGraph::new(4, false).unwrap();
+    c4.add_edges_from([(n(0), n(1)), (n(1), n(2)), (n(2), n(3)), (n(3), n(0))])
+        .unwrap();
+    let colors = is_bipartite(&c4).unwrap();
+    assert_ne!(colors[0], colors[1]);
+    assert_eq!(colors[0], colors[2]);
+
+    // Subgraph & ego graph
+    let (sub, kept) = induced_subgraph(&csr, &[n(0), n(1), n(2)]).unwrap();
+    assert_eq!(kept.len(), 3);
+    assert_eq!(sub.edge_count(), 3);
+    let (ego, ego_nodes) = ego_graph(&csr, n(4), 1).unwrap();
+    assert_eq!(ego_nodes.len(), 2);
+    assert_eq!(ego.edge_count(), 1);
+}
+
+#[test]
+fn apsp_astar_flow_communities_dag_and_parallel() {
+    let mut g = MutableGraph::new(6, false).unwrap();
+    g.add_edges_from([
+        (n(0), n(1)),
+        (n(1), n(2)),
+        (n(0), n(2)),
+        (n(2), n(3)),
+        (n(3), n(4)),
+        (n(4), n(5)),
+        (n(3), n(5)),
+    ])
+    .unwrap();
+    let csr = g.to_csr();
+
+    let apsp = all_pairs_shortest_path(&csr, false, true, Some(2));
+    assert_eq!(apsp[0][5], 3.0);
+    assert_eq!(diameter(&csr, false, None), 3);
+    assert_eq!(radius(&csr, false, None), 2);
+    assert!(average_shortest_path_length(&csr, false, true, Some(2)) > 1.5);
+
+    let (a_dist, a_path) = astar_path(&csr, n(0), n(5), |_| 0.0).unwrap().unwrap();
+    assert!((a_dist - 3.0).abs() < 1e-9);
+    assert_eq!(a_path.len(), 4);
+
+    let par_cc = connected_components_parallel(&csr, Some(2));
+    assert_eq!(par_cc.len(), 1);
+    assert_eq!(par_cc[0].len(), 6);
+
+    let par_clust = local_clustering_coefficients_parallel(&csr, Some(2));
+    let seq_clust = local_clustering_coefficients(&csr);
+    for (a, b) in par_clust.iter().zip(seq_clust.iter()) {
+        assert!((a - b).abs() < 1e-9);
+    }
+
+    let (comms, q) = louvain_communities(&csr, 1.0, 20);
+    assert!(!comms.is_empty());
+    assert!(q > 0.0);
+    let lpa = label_propagation_communities(&csr, 10);
+    assert!(!lpa.is_empty());
+
+    // Directed flow & DAG longest path
+    let mut flow_g = MutableGraph::new(4, true).unwrap();
+    flow_g
+        .add_weighted_edges_from([
+            (n(0), n(1), 10.0),
+            (n(0), n(2), 5.0),
+            (n(1), n(2), 15.0),
+            (n(1), n(3), 10.0),
+            (n(2), n(3), 10.0),
+        ])
+        .unwrap();
+    let mf = dinic_max_flow(&flow_g, n(0), n(3)).unwrap();
+    assert!((mf - 15.0).abs() < 1e-9);
+
+    let (lp_w, lp_path) = dag_longest_path(&flow_g).unwrap();
+    assert!((lp_w - 35.0).abs() < 1e-9);
+    assert_eq!(lp_path, vec![n(0), n(1), n(2), n(3)]);
+
+    // Weighted & personalized PageRank parity (seq vs parallel)
+    let pers = vec![1.0, 0.0, 0.0, 0.0];
+    let pr_s = pagerank_ex(&flow_g, 0.85, 100, 1e-8, true, Some(&pers));
+    let pr_p = pagerank_parallel_ex(&flow_g, 0.85, 100, 1e-8, true, Some(&pers), Some(2));
+    for i in 0..4 {
+        assert!((pr_s.scores[i] - pr_p.scores[i]).abs() < 1e-6);
     }
 }
