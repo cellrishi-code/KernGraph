@@ -8,12 +8,13 @@
 
 <p align="center">
   <a href="https://github.com/cellrishi-code/KernGraph/actions/workflows/ci.yml"><img src="https://github.com/cellrishi-code/KernGraph/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://pypi.org/project/kerngraph/"><img src="https://img.shields.io/badge/version-0.2.0-blueviolet" alt="Version 0.2.0"></a>
   <a href="https://pypi.org/project/kerngraph/"><img src="https://img.shields.io/badge/python-3.10%20|%203.11%20|%203.12%20|%203.13%20|%203.14-blue" alt="Python versions"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/engine-Rust%20%2B%20PyO3-orange" alt="Engine: Rust + PyO3">
 </p>
 
-**KernGraph** is a high-performance, memory-efficient graph analytics library for Python. It gives you a familiar NetworkX-inspired API (`Graph`, `DiGraph`, views, functional algorithms, link prediction, generators, GraphML/EdgeList, and Pandas/SciPy interop) backed by compact Compressed Sparse Row (CSR) storage, parallel Rayon execution, declarative Rust queries, and zero-copy memory mapping (`MmapGraph`).
+**KernGraph v0.2.0** is a high-performance, memory-efficient graph analytics library for Python. It gives you a familiar NetworkX-inspired API (`Graph`, `DiGraph`, views, functional algorithms, link prediction, generators, GraphML/EdgeList, and Pandas/SciPy interop) backed by compact Compressed Sparse Row (CSR) storage, parallel Rayon execution, declarative Rust queries, and zero-copy memory mapping (`MmapGraph`).
 
 ---
 
