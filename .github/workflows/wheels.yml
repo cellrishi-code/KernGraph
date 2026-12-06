@@ -1,27 +1,43 @@
-name: Wheels
+name: Build Wheels
 
 on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build_wheels:
+    name: Build wheels (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: PyO3/maturin-action@v1
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build wheels
+        uses: PyO3/maturin-action@v1
         with:
           command: build
           args: --release --out dist -i python3.10 python3.11 python3.12 python3.13
-      - uses: actions/upload-artifact@v4
+
+      - name: Upload wheel artifacts
+        uses: actions/upload-artifact@v4
         with:
           name: wheels-${{ matrix.os }}
           path: dist
+          if-no-files-found: error
