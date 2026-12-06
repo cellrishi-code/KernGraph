@@ -4,28 +4,63 @@ build-backend = "maturin"
 
 [project]
 name = "kerngraph"
-version = "0.1.0"
+version = "0.2.0"
 description = "The Python Graph Engine, Powered by Rust."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
+authors = [{ name = "Rishi Verma" }]
+keywords = [
+    "graph",
+    "network",
+    "networkx",
+    "rust",
+    "csr",
+    "graph-algorithms",
+    "analytics",
+    "mmap",
+]
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
     "Intended Audience :: Science/Research",
     "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
     "Programming Language :: Rust",
     "Programming Language :: Python :: Implementation :: CPython",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Scientific/Engineering",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Typing :: Typed",
 ]
 dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/cellrishi-code/KernGraph"
+Repository = "https://github.com/cellrishi-code/KernGraph"
+Documentation = "https://github.com/cellrishi-code/KernGraph#readme"
+Changelog = "https://github.com/cellrishi-code/KernGraph/blob/main/CHANGELOG.md"
+"Bug Tracker" = "https://github.com/cellrishi-code/KernGraph/issues"
 
 [project.optional-dependencies]
 compat = ["networkx>=3.0"]
 numpy = ["numpy>=1.24"]
+pydata = ["numpy>=1.24", "scipy>=1.11", "pandas>=2.0"]
 viz = ["plotly>=5.0"]
 matplotlib = ["matplotlib>=3.7"]
+all = [
+    "numpy>=1.24",
+    "scipy>=1.11",
+    "pandas>=2.0",
+    "networkx>=3.0",
+    "plotly>=5.0",
+    "matplotlib>=3.7",
+]
 dev = ["pytest>=8.0", "psutil>=5.9", "numpy>=1.24", "networkx>=3.0", "scipy>=1.11"]
 
 [tool.maturin]
@@ -33,6 +68,13 @@ manifest-path = "crates/kerngraph-python/Cargo.toml"
 python-source = "python"
 module-name = "kerngraph._kerngraph"
 features = ["pyo3/extension-module"]
+exclude = [
+    "tests/**",
+    "benches/**",
+    "*.kg",
+    "*.wal",
+    ".pytest_cache/**",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests/python", "tests/persistence", "tests/visualization", "tests/compatibility"]

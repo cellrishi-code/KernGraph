@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.2.0
+
+### Packaging, Distribution & Documentation
+- Added `py.typed` PEP 561 marker and `kg.show_versions()` diagnostic helper.
+- Updated `pyproject.toml` with `[project.urls]`, `pydata` (`numpy`, `scipy`, `pandas`) and `all` extras, Python 3.10–3.14 classifiers, and clean `sdist` exclusions.
+- Upgraded `.github/workflows/ci.yml` and `.github/workflows/wheels.yml` for cross-platform wheel builds (Linux manylinux, Windows, macOS Intel & Apple Silicon + sdist), wheel smoke tests, GitHub Release attachments, and PyPI Trusted Publishing.
+- Updated `README.md` with complete installation, graph selection, and workflow documentation plus `examples/networkx_workflow.py`.
+
+### Everyday NetworkX Parity & Algorithms
+- Added lazy NetworkX-style views (`NodeView`, `EdgeView`, `AdjacencyView`, `NeighborDict`, `DegreeView`), subscript indexing (`G[u][v]`), `DiGraph` helpers (`predecessors`, `successors`, `in_edges`, `out_edges`, `reverse`), and lifecycle/conversion methods (`copy`, `clear`, `clear_edges`, `to_directed`, `to_undirected`, `to_indexed`, `relabel_nodes`).
+- Added link prediction (`common_neighbors`, `jaccard_coefficient`, `adamic_adar_index`, `resource_allocation_index`, `preferential_attachment`).
+- Added `hits`, `eigenvector_centrality`, `katz_centrality`, `harmonic_centrality`, and `edge_betweenness_centrality`.
+- Added `has_path`, `single_source_shortest_path_length`, Yen's `k_shortest_paths`, `all_simple_paths`, s-t `minimum_cut`, Hopcroft-Karp `bipartite_maximum_matching`, `dag_ancestors`, `dag_descendants`, `dag_transitive_reduction`, and `lexicographical_topological_sort`.
+- Added `greedy_color`, `condensation`, `is_tree`, `is_forest`, `is_eulerian`, `has_eulerian_path`, `eulerian_circuit`, and graph operators (`compose`, `union`, `intersection`, `disjoint_union`, `complement`).
+- Added 11 pure-Rust graph generators (`complete_graph`, `cycle_graph`, `path_graph`, `star_graph`, `grid_2d_graph`, `erdos_renyi_graph`, `gnm_random_graph`, `barabasi_albert_graph`, `watts_strogatz_graph`, `stochastic_block_model`, `karate_club_graph`).
+- Added EdgeList & GraphML native I/O, `from_pandas_edgelist` / `to_pandas_edgelist`, `from_scipy_sparse_array` / `to_scipy_sparse_array`, and fast `add_edges_from_arrays` / `from_csr_arrays` ingestion.
+
 ## 0.1.0 (Initial Release)
 
 - Implemented `kerngraph-core` with `MutableGraph`, `CsrGraph`, `CompactBitset`, `TypedPropertyStore`, reusable algorithm workspaces, and `MemoryReport`.

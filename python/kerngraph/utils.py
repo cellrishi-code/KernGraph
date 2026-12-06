@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import importlib.metadata
 import os
+import platform
 import sys
-from typing import Any, Optional
+from typing import Any, Dict, Optional
 
 
 def get_process_rss_bytes() -> Optional[int]:
@@ -73,3 +75,20 @@ def estimate_dict_bytes(mapping: Any) -> int:
         for item in mapping:
             total += sys.getsizeof(item)
     return total
+
+
+def show_versions() -> Dict[str, Optional[str]]:
+    """Returns installed KernGraph, Python, OS, and optional ecosystem package versions."""
+    from . import __version__
+
+    info: Dict[str, Optional[str]] = {
+        "kerngraph": __version__,
+        "python": platform.python_version(),
+        "platform": platform.platform(),
+    }
+    for pkg in ("numpy", "scipy", "pandas", "networkx", "plotly", "matplotlib", "psutil"):
+        try:
+            info[pkg] = importlib.metadata.version(pkg)
+        except importlib.metadata.PackageNotFoundError:
+            info[pkg] = None
+    return info

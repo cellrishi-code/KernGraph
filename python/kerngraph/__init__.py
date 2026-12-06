@@ -106,9 +106,12 @@ from .interop import (
     write_graphml,
 )
 
-__version__ = "0.1.0"
+from .utils import show_versions
+
+__version__ = "0.2.0"
 
 __all__ = [
+    "show_versions",
     "Graph",
     "DiGraph",
     "IndexedGraph",

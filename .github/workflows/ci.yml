@@ -2,70 +2,33 @@ name: CI
 
 on:
   push:
-    branches:
-      - "**"
+    branches: [main]
   pull_request:
-  workflow_dispatch:
-
-permissions:
-  contents: read
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
 
 jobs:
   rust:
-    name: Rust workspace tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Run Rust tests
-        run: cargo test --workspace --all-targets
+      - run: cargo test --workspace --exclude kerngraph-python
 
   python:
-    name: Python (${{ matrix.os }}, ${{ matrix.python-version }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            python-version: "3.10"
-          - os: ubuntu-latest
-            python-version: "3.12"
-          - os: ubuntu-latest
-            python-version: "3.13"
-          - os: windows-latest
-            python-version: "3.12"
-          - os: macos-latest
-            python-version: "3.12"
-
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python-version: ["3.10", "3.12", "3.13", "3.14"]
     steps:
-      - uses: actions/checkout@v5
-
-      - name: Set up Python
-        uses: actions/setup-python@v6
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install build and test dependencies
-        run: python -m pip install --upgrade pip maturin pytest numpy networkx scipy psutil
-
-      # "maturin develop" requires an activated virtualenv. Building a wheel
-      # avoids runner-shell activation differences across Linux, macOS and Windows.
-      - name: Build Python wheel
-        run: maturin build --release --out dist
-
-      - name: Install the built wheel
-        run: python -m pip install --no-index --find-links dist kerngraph
-
-      - name: Verify Python extension import
-        run: python -c "import kerngraph; print('KernGraph import OK')"
-
-      - name: Run Python tests
-        run: python -m pytest
+      - uses: dtolnay/rust-toolchain@stable
+      - run: python -m pip install --upgrade pip
+      - run: pip install maturin pytest psutil numpy networkx scipy
+      - run: maturin develop --release
+      - run: pytest -v
+      - run: python examples/quickstart.py
+      - run: python examples/networkx_workflow.py

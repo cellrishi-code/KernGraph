@@ -284,3 +284,10 @@ def test_pandas_edgelist_ingestion() -> None:
     df_str = _MiniDF({"source": ["a", "b"], "target": ["b", "c"], "kind": ["x", "y"]})
     g_str = kg.from_pandas_edgelist(df_str, edge_attr="kind", create_using=kg.DiGraph)
     assert g_str.edges["a", "b"]["kind"] == "x"
+
+
+def test_package_metadata_and_show_versions() -> None:
+    versions = kg.show_versions()
+    assert versions["kerngraph"] == kg.__version__ == "0.2.0"
+    assert versions["numpy"] is not None
+    assert (Path(kg.__file__).parent / "py.typed").is_file()
