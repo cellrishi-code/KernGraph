@@ -4,7 +4,8 @@ use std::io::Write;
 use kerngraph_core::algorithms::{bfs, connected_components};
 use kerngraph_core::{GraphView, MutableGraph, NodeId, PropertyValue};
 use kerngraph_storage::{
-    decode_snapshot, encode_csr_snapshot, export_csv, export_json, import_csv, import_json,
+    decode_snapshot, encode_csr_snapshot, export_csv, export_edgelist, export_graphml, export_json,
+    import_csv, import_edgelist, import_edgelist_labelled, import_graphml, import_json,
     load_snapshot, replay_wal, save_csr, save_mutable, GraphTransaction, LoadedGraph,
     MmapCsrGraph, StorageError,
 };
@@ -184,4 +185,39 @@ fn native_csv_and_json_roundtrip() {
 
     let _ = std::fs::remove_file(&csv_p);
     let _ = std::fs::remove_file(&json_p);
+}
+
+#[test]
+fn native_edgelist_and_graphml_roundtrip() {
+    let mut g = MutableGraph::new(4, true).unwrap();
+    g.add_weighted_edges_from([
+        (NodeId(0), NodeId(1), 3.5),
+        (NodeId(1), NodeId(2), 1.0),
+        (NodeId(2), NodeId(3), 2.25),
+    ])
+    .unwrap();
+
+    let el_p = tmp_path("graph.edgelist");
+    export_edgelist(&g, &el_p, true).unwrap();
+    let g_el = import_edgelist(&el_p, true).unwrap();
+    assert_eq!(g_el.edge_count(), 3);
+    assert_eq!(g_el.edge_weight(NodeId(0), NodeId(1)), Some(3.5));
+
+    std::fs::write(&el_p, "# comment\nalice bob 2.0\nbob carol\n").unwrap();
+    let (g_lbl, labels) = import_edgelist_labelled(&el_p, false).unwrap();
+    assert_eq!(labels, vec!["alice", "bob", "carol"]);
+    assert_eq!(g_lbl.edge_count(), 2);
+
+    let xml_p = tmp_path("graph.graphml");
+    let node_labels = vec!["n0".into(), "n1".into(), "n2".into(), "n3".into()];
+    export_graphml(&g, &xml_p, Some(&node_labels)).unwrap();
+    let (g_xml, parsed_labels) = import_graphml(&xml_p).unwrap();
+    assert!(g_xml.is_directed());
+    assert_eq!(g_xml.node_count(), 4);
+    assert_eq!(g_xml.edge_count(), 3);
+    assert_eq!(parsed_labels, node_labels);
+    assert_eq!(g_xml.edge_weight(NodeId(0), NodeId(1)), Some(3.5));
+
+    let _ = std::fs::remove_file(&el_p);
+    let _ = std::fs::remove_file(&xml_p);
 }

@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::collections::{BinaryHeap, VecDeque};
+use std::collections::{BinaryHeap, HashSet, VecDeque};
 
 use rayon::prelude::*;
 
@@ -706,4 +706,344 @@ pub fn astar_path<G: GraphView, H: Fn(NodeId) -> f64>(
         });
     }
     Ok(None)
+}
+
+/// Checks whether a directed or undirected path exists from `source` to `target`.
+pub fn has_path<G: GraphView>(graph: &G, source: NodeId, target: NodeId) -> Result<bool> {
+    if !graph.has_node(source) {
+        return Err(GraphError::NodeNotFound(source));
+    }
+    if !graph.has_node(target) {
+        return Err(GraphError::NodeNotFound(target));
+    }
+    if source == target {
+        return Ok(true);
+    }
+    let n = graph.node_capacity();
+    let mut visited = vec![false; n];
+    let mut queue = VecDeque::new();
+    visited[source.as_usize()] = true;
+    queue.push_back(source);
+
+    while let Some(u) = queue.pop_front() {
+        let mut found = false;
+        graph.visit_out_neighbors(u, |v, _| {
+            if found {
+                return;
+            }
+            if v == target {
+                found = true;
+                return;
+            }
+            let vi = v.as_usize();
+            if !visited[vi] {
+                visited[vi] = true;
+                queue.push_back(v);
+            }
+        });
+        if found {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Computes single-source shortest path hop distances from `source` up to optional `cutoff`.
+pub fn single_source_shortest_path_lengths<G: GraphView>(
+    graph: &G,
+    source: NodeId,
+    cutoff: Option<usize>,
+) -> Result<Vec<(NodeId, usize)>> {
+    if !graph.has_node(source) {
+        return Err(GraphError::NodeNotFound(source));
+    }
+    let n = graph.node_capacity();
+    let mut visited = vec![false; n];
+    let mut queue = VecDeque::new();
+    let mut result = Vec::new();
+    visited[source.as_usize()] = true;
+    queue.push_back((source, 0usize));
+
+    while let Some((u, d)) = queue.pop_front() {
+        result.push((u, d));
+        if cutoff.is_some_and(|c| d >= c) {
+            continue;
+        }
+        graph.visit_out_neighbors(u, |v, _| {
+            let vi = v.as_usize();
+            if !visited[vi] {
+                visited[vi] = true;
+                queue.push_back((v, d + 1));
+            }
+        });
+    }
+    Ok(result)
+}
+
+fn constrained_shortest_path<G: GraphView>(
+    graph: &G,
+    source: NodeId,
+    target: NodeId,
+    weighted: bool,
+    blocked_nodes: &[bool],
+    blocked_edges: &HashSet<(u32, u32)>,
+) -> Option<(Vec<NodeId>, f64)> {
+    let n = graph.node_capacity();
+    if blocked_nodes[source.as_usize()] || blocked_nodes[target.as_usize()] {
+        return None;
+    }
+    let mut dist = vec![f64::INFINITY; n];
+    let mut parent = vec![u32::MAX; n];
+    let mut closed = vec![false; n];
+    dist[source.as_usize()] = 0.0;
+
+    if !weighted {
+        let mut queue = VecDeque::new();
+        queue.push_back(source);
+        while let Some(u) = queue.pop_front() {
+            if u == target {
+                break;
+            }
+            let du = dist[u.as_usize()];
+            graph.visit_out_neighbors(u, |v, _| {
+                let vi = v.as_usize();
+                if blocked_nodes[vi] || blocked_edges.contains(&(u.0, v.0)) {
+                    return;
+                }
+                if dist[vi].is_infinite() {
+                    dist[vi] = du + 1.0;
+                    parent[vi] = u.0;
+                    queue.push_back(v);
+                }
+            });
+        }
+    } else {
+        let mut heap = BinaryHeap::new();
+        heap.push(HeapState {
+            dist: 0.0,
+            node: source,
+        });
+        while let Some(HeapState { dist: du, node: u }) = heap.pop() {
+            let ui = u.as_usize();
+            if closed[ui] {
+                continue;
+            }
+            closed[ui] = true;
+            if u == target {
+                break;
+            }
+            graph.visit_out_neighbors(u, |v, w| {
+                let vi = v.as_usize();
+                if closed[vi] || blocked_nodes[vi] || blocked_edges.contains(&(u.0, v.0)) {
+                    return;
+                }
+                let alt = du + w.max(0.0);
+                if alt < dist[vi] {
+                    dist[vi] = alt;
+                    parent[vi] = u.0;
+                    heap.push(HeapState { dist: alt, node: v });
+                }
+            });
+        }
+    }
+
+    let ti = target.as_usize();
+    if dist[ti].is_infinite() {
+        return None;
+    }
+    let mut path = Vec::new();
+    let mut cur = target;
+    loop {
+        path.push(cur);
+        if cur == source {
+            break;
+        }
+        let p = parent[cur.as_usize()];
+        if p == u32::MAX {
+            return None;
+        }
+        cur = NodeId(p);
+    }
+    path.reverse();
+    Some((path, dist[ti]))
+}
+
+#[derive(Clone)]
+struct CandidatePath {
+    cost: f64,
+    nodes: Vec<NodeId>,
+}
+
+impl PartialEq for CandidatePath {
+    fn eq(&self, other: &Self) -> bool {
+        self.cost.to_bits() == other.cost.to_bits() && self.nodes == other.nodes
+    }
+}
+impl Eq for CandidatePath {}
+impl Ord for CandidatePath {
+    fn cmp(&self, other: &Self) -> Ordering {
+        other
+            .cost
+            .total_cmp(&self.cost)
+            .then_with(|| other.nodes.cmp(&self.nodes))
+    }
+}
+impl PartialOrd for CandidatePath {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// Computes up to `k` shortest loopless paths from `source` to `target` via Yen's algorithm.
+pub fn k_shortest_paths<G: GraphView>(
+    graph: &G,
+    source: NodeId,
+    target: NodeId,
+    k: usize,
+    weighted: bool,
+) -> Result<Vec<(Vec<NodeId>, f64)>> {
+    if !graph.has_node(source) {
+        return Err(GraphError::NodeNotFound(source));
+    }
+    if !graph.has_node(target) {
+        return Err(GraphError::NodeNotFound(target));
+    }
+    if k == 0 {
+        return Ok(Vec::new());
+    }
+    let n = graph.node_capacity();
+    let mut blocked_nodes = vec![false; n];
+    let empty_edges = HashSet::new();
+    let first = match constrained_shortest_path(
+        graph,
+        source,
+        target,
+        weighted,
+        &blocked_nodes,
+        &empty_edges,
+    ) {
+        Some(p) => p,
+        None => return Ok(Vec::new()),
+    };
+
+    let mut accepted: Vec<(Vec<NodeId>, f64)> = Vec::with_capacity(k);
+    accepted.push(first);
+    if k == 1 || source == target {
+        return Ok(accepted);
+    }
+
+    let mut candidates: BinaryHeap<CandidatePath> = BinaryHeap::new();
+    let mut seen_candidates: HashSet<Vec<NodeId>> = HashSet::new();
+    seen_candidates.insert(accepted[0].0.clone());
+
+    for _ in 1..k {
+        let prev_path = &accepted[accepted.len() - 1].0;
+        for spur_idx in 0..prev_path.len().saturating_sub(1) {
+            let spur_node = prev_path[spur_idx];
+            let root_path = &prev_path[..=spur_idx];
+
+            blocked_nodes.fill(false);
+            for &rn in &root_path[..spur_idx] {
+                blocked_nodes[rn.as_usize()] = true;
+            }
+            let mut blocked_edges: HashSet<(u32, u32)> = HashSet::new();
+            for (p, _) in &accepted {
+                if p.len() > spur_idx + 1 && p[..=spur_idx] == *root_path {
+                    blocked_edges.insert((p[spur_idx].0, p[spur_idx + 1].0));
+                }
+            }
+
+            if let Some((spur_path, spur_cost)) = constrained_shortest_path(
+                graph,
+                spur_node,
+                target,
+                weighted,
+                &blocked_nodes,
+                &blocked_edges,
+            ) {
+                let mut root_cost = 0.0f64;
+                for w in root_path.windows(2) {
+                    let ew = if weighted {
+                        graph.edge_weight(w[0], w[1]).unwrap_or(1.0).max(0.0)
+                    } else {
+                        1.0
+                    };
+                    root_cost += ew;
+                }
+                let mut total_path = root_path[..spur_idx].to_vec();
+                total_path.extend_from_slice(&spur_path);
+                if seen_candidates.insert(total_path.clone()) {
+                    candidates.push(CandidatePath {
+                        cost: root_cost + spur_cost,
+                        nodes: total_path,
+                    });
+                }
+            }
+        }
+
+        match candidates.pop() {
+            Some(best) => accepted.push((best.nodes, best.cost)),
+            None => break,
+        }
+    }
+
+    Ok(accepted)
+}
+
+/// Enumerates all simple paths from `source` to `target` with at most `cutoff` edges.
+pub fn all_simple_paths<G: GraphView>(
+    graph: &G,
+    source: NodeId,
+    target: NodeId,
+    cutoff: Option<usize>,
+) -> Result<Vec<Vec<NodeId>>> {
+    if !graph.has_node(source) {
+        return Err(GraphError::NodeNotFound(source));
+    }
+    if !graph.has_node(target) {
+        return Err(GraphError::NodeNotFound(target));
+    }
+    if source == target {
+        return Ok(Vec::new());
+    }
+    let max_edges = cutoff.unwrap_or_else(|| graph.node_count().saturating_sub(1));
+    if max_edges == 0 {
+        return Ok(Vec::new());
+    }
+
+    let n = graph.node_capacity();
+    let mut visited = vec![false; n];
+    let mut stack_nodes: Vec<NodeId> = vec![source];
+    let mut stack_nbrs: Vec<(Vec<NodeId>, usize)> = vec![(graph.out_neighbors_vec(source), 0)];
+    visited[source.as_usize()] = true;
+    let mut paths = Vec::new();
+
+    while let Some((nbrs, cursor)) = stack_nbrs.last_mut() {
+        if *cursor >= nbrs.len() {
+            let popped = stack_nodes.pop().unwrap();
+            visited[popped.as_usize()] = false;
+            stack_nbrs.pop();
+            continue;
+        }
+        let next = nbrs[*cursor];
+        *cursor += 1;
+
+        if visited[next.as_usize()] {
+            continue;
+        }
+        if next == target {
+            let mut p = stack_nodes.clone();
+            p.push(target);
+            paths.push(p);
+            continue;
+        }
+        if stack_nodes.len() < max_edges {
+            visited[next.as_usize()] = true;
+            stack_nodes.push(next);
+            let next_nbrs = graph.out_neighbors_vec(next);
+            stack_nbrs.push((next_nbrs, 0));
+        }
+    }
+
+    Ok(paths)
 }

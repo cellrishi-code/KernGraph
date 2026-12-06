@@ -1,12 +1,15 @@
 mod conversion;
 mod errors;
 mod ops;
+mod ops_ext;
 
 use std::path::PathBuf;
 
-use kerngraph_core::{CsrGraph, GraphView, MutableGraph, NodeId};
+use kerngraph_core::algorithms::{compose_graphs, disjoint_union_graphs, intersection_graphs};
+use kerngraph_core::{generators, CsrGraph, GraphView, MutableGraph, NodeId, TypedPropertyStore};
 use kerngraph_storage::{
-    import_csv, import_json, load_snapshot, replay_wal, save_csr, save_mutable,
+    export_edgelist, export_graphml, import_csv, import_edgelist, import_edgelist_labelled,
+    import_graphml, import_json, load_snapshot, replay_wal, save_csr, save_mutable,
     snapshot_metadata_json, GraphTransaction, LoadedGraph, MmapCsrGraph,
 };
 use pyo3::exceptions::PyValueError;
@@ -14,7 +17,8 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList};
 
 use conversion::{
-    extract_edges, property_value_to_py, py_to_node_id, py_to_property_value, ExtractedEdges,
+    extract_1d_node_ids, extract_1d_usize, extract_1d_weights, extract_edge_arrays, extract_edges,
+    property_value_to_py, py_to_node_id, py_to_property_value, ExtractedEdges,
 };
 use errors::{graph_err_to_py, storage_err_to_py};
 
@@ -371,6 +375,276 @@ macro_rules! impl_graph_pymethods {
                 ops::py_articulation_points(py, &self.inner)
             }
 
+            fn predecessors(&self, py: Python<'_>, node: i64) -> PyResult<Vec<u32>> {
+                ops_ext::py_predecessors(py, &self.inner, node)
+            }
+
+            fn successors(&self, node: i64) -> PyResult<Vec<u32>> {
+                ops::py_neighbors(&self.inner, node)
+            }
+
+            #[pyo3(signature = (weights=false))]
+            fn in_edges(&self, py: Python<'_>, weights: bool) -> PyResult<Py<PyList>> {
+                ops_ext::py_in_edges(py, &self.inner, weights)
+            }
+
+            #[pyo3(signature = (weights=false))]
+            fn out_edges(&self, py: Python<'_>, weights: bool) -> PyResult<Py<PyList>> {
+                ops::py_edges_list(py, &self.inner, weights)
+            }
+
+            fn common_neighbors(&self, py: Python<'_>, u: i64, v: i64) -> PyResult<Vec<u32>> {
+                ops_ext::py_common_neighbors(py, &self.inner, u, v)
+            }
+
+            #[pyo3(signature = (pairs=None))]
+            fn jaccard_coefficient(
+                &self,
+                py: Python<'_>,
+                pairs: Option<Vec<(i64, i64)>>,
+            ) -> PyResult<Vec<(u32, u32, f64)>> {
+                ops_ext::py_jaccard_coefficient(py, &self.inner, pairs)
+            }
+
+            #[pyo3(signature = (pairs=None))]
+            fn adamic_adar_index(
+                &self,
+                py: Python<'_>,
+                pairs: Option<Vec<(i64, i64)>>,
+            ) -> PyResult<Vec<(u32, u32, f64)>> {
+                ops_ext::py_adamic_adar_index(py, &self.inner, pairs)
+            }
+
+            #[pyo3(signature = (pairs=None))]
+            fn resource_allocation_index(
+                &self,
+                py: Python<'_>,
+                pairs: Option<Vec<(i64, i64)>>,
+            ) -> PyResult<Vec<(u32, u32, f64)>> {
+                ops_ext::py_resource_allocation_index(py, &self.inner, pairs)
+            }
+
+            #[pyo3(signature = (pairs=None))]
+            fn preferential_attachment(
+                &self,
+                py: Python<'_>,
+                pairs: Option<Vec<(i64, i64)>>,
+            ) -> PyResult<Vec<(u32, u32, u64)>> {
+                ops_ext::py_preferential_attachment(py, &self.inner, pairs)
+            }
+
+            #[pyo3(signature = (max_iter=100, tol=1e-8, normalized=true, raw_bytes=false))]
+            fn hits(
+                &self,
+                py: Python<'_>,
+                max_iter: usize,
+                tol: f64,
+                normalized: bool,
+                raw_bytes: bool,
+            ) -> PyResult<Py<PyDict>> {
+                ops_ext::py_hits(py, &self.inner, max_iter, tol, normalized, raw_bytes)
+            }
+
+            #[pyo3(signature = (max_iter=100, tol=1e-6, weighted=false, raw_bytes=false))]
+            fn eigenvector_centrality(
+                &self,
+                py: Python<'_>,
+                max_iter: usize,
+                tol: f64,
+                weighted: bool,
+                raw_bytes: bool,
+            ) -> PyResult<Py<PyAny>> {
+                ops_ext::py_eigenvector_centrality(
+                    py, &self.inner, max_iter, tol, weighted, raw_bytes,
+                )
+            }
+
+            #[pyo3(signature = (alpha=0.1, beta=1.0, max_iter=1000, tol=1e-6, weighted=false, normalized=true, raw_bytes=false))]
+            #[allow(clippy::too_many_arguments)]
+            fn katz_centrality(
+                &self,
+                py: Python<'_>,
+                alpha: f64,
+                beta: f64,
+                max_iter: usize,
+                tol: f64,
+                weighted: bool,
+                normalized: bool,
+                raw_bytes: bool,
+            ) -> PyResult<Py<PyAny>> {
+                ops_ext::py_katz_centrality(
+                    py, &self.inner, alpha, beta, max_iter, tol, weighted, normalized, raw_bytes,
+                )
+            }
+
+            #[pyo3(signature = (parallel=false, workers=None, raw_bytes=false))]
+            fn harmonic_centrality(
+                &self,
+                py: Python<'_>,
+                parallel: bool,
+                workers: Option<usize>,
+                raw_bytes: bool,
+            ) -> PyResult<Py<PyAny>> {
+                ops_ext::py_harmonic_centrality(py, &self.inner, parallel, workers, raw_bytes)
+            }
+
+            #[pyo3(signature = (normalized=true, weighted=false, parallel=false, workers=None))]
+            fn edge_betweenness_centrality(
+                &self,
+                py: Python<'_>,
+                normalized: bool,
+                weighted: bool,
+                parallel: bool,
+                workers: Option<usize>,
+            ) -> Vec<(u32, u32, f64)> {
+                ops_ext::py_edge_betweenness_centrality(
+                    py, &self.inner, normalized, weighted, parallel, workers,
+                )
+            }
+
+            fn has_path(&self, py: Python<'_>, source: i64, target: i64) -> PyResult<bool> {
+                ops_ext::py_has_path(py, &self.inner, source, target)
+            }
+
+            #[pyo3(signature = (source, cutoff=None))]
+            fn single_source_shortest_path_length(
+                &self,
+                py: Python<'_>,
+                source: i64,
+                cutoff: Option<usize>,
+            ) -> PyResult<Vec<(u32, usize)>> {
+                ops_ext::py_single_source_shortest_path_length(py, &self.inner, source, cutoff)
+            }
+
+            #[pyo3(signature = (source, target, k, weighted=false))]
+            fn k_shortest_paths(
+                &self,
+                py: Python<'_>,
+                source: i64,
+                target: i64,
+                k: usize,
+                weighted: bool,
+            ) -> PyResult<Vec<(Vec<u32>, f64)>> {
+                ops_ext::py_k_shortest_paths(py, &self.inner, source, target, k, weighted)
+            }
+
+            #[pyo3(signature = (source, target, cutoff=None))]
+            fn all_simple_paths(
+                &self,
+                py: Python<'_>,
+                source: i64,
+                target: i64,
+                cutoff: Option<usize>,
+            ) -> PyResult<Vec<Vec<u32>>> {
+                ops_ext::py_all_simple_paths(py, &self.inner, source, target, cutoff)
+            }
+
+            fn minimum_cut(
+                &self,
+                py: Python<'_>,
+                source: i64,
+                sink: i64,
+            ) -> PyResult<(f64, Vec<u32>, Vec<u32>)> {
+                ops_ext::py_minimum_cut(py, &self.inner, source, sink)
+            }
+
+            #[pyo3(signature = (top_nodes=None))]
+            fn bipartite_maximum_matching(
+                &self,
+                py: Python<'_>,
+                top_nodes: Option<Vec<i64>>,
+            ) -> PyResult<Vec<(u32, u32)>> {
+                ops_ext::py_bipartite_maximum_matching(py, &self.inner, top_nodes)
+            }
+
+            fn dag_ancestors(&self, py: Python<'_>, node: i64) -> PyResult<Vec<u32>> {
+                ops_ext::py_dag_ancestors(py, &self.inner, node)
+            }
+
+            fn dag_descendants(&self, py: Python<'_>, node: i64) -> PyResult<Vec<u32>> {
+                ops_ext::py_dag_descendants(py, &self.inner, node)
+            }
+
+            fn dag_transitive_reduction(&self, py: Python<'_>) -> PyResult<Vec<(u32, u32)>> {
+                ops_ext::py_dag_transitive_reduction(py, &self.inner)
+            }
+
+            fn lexicographical_topological_sort(&self, py: Python<'_>) -> PyResult<Vec<u32>> {
+                ops_ext::py_lexicographical_topological_sort(py, &self.inner)
+            }
+
+            #[pyo3(signature = (strategy="largest_first"))]
+            fn greedy_color(&self, py: Python<'_>, strategy: &str) -> PyResult<Vec<isize>> {
+                ops_ext::py_greedy_color(py, &self.inner, strategy)
+            }
+
+            fn condensation(&self, py: Python<'_>) -> PyResult<(NativeCsrGraph, Vec<isize>)> {
+                ops_ext::py_condensation(py, &self.inner)
+            }
+
+            fn is_tree(&self, py: Python<'_>) -> bool {
+                ops_ext::py_is_tree(py, &self.inner)
+            }
+
+            fn is_forest(&self, py: Python<'_>) -> bool {
+                ops_ext::py_is_forest(py, &self.inner)
+            }
+
+            fn is_eulerian(&self, py: Python<'_>) -> bool {
+                ops_ext::py_is_eulerian(py, &self.inner)
+            }
+
+            fn has_eulerian_path(&self, py: Python<'_>) -> bool {
+                ops_ext::py_has_eulerian_path(py, &self.inner)
+            }
+
+            #[pyo3(signature = (source=None))]
+            fn eulerian_circuit(
+                &self,
+                py: Python<'_>,
+                source: Option<i64>,
+            ) -> PyResult<Vec<(u32, u32)>> {
+                ops_ext::py_eulerian_circuit(py, &self.inner, source)
+            }
+
+            fn complement(&self, py: Python<'_>) -> PyResult<NativeCsrGraph> {
+                ops_ext::py_complement(py, &self.inner)
+            }
+
+            fn to_reverse_csr(&self, py: Python<'_>) -> PyResult<NativeCsrGraph> {
+                ops_ext::py_reverse_graph(py, &self.inner)
+            }
+
+            fn to_undirected_csr(&self, py: Python<'_>) -> PyResult<NativeCsrGraph> {
+                ops_ext::py_to_undirected(py, &self.inner)
+            }
+
+            fn to_directed_csr(&self, py: Python<'_>) -> PyResult<NativeCsrGraph> {
+                ops_ext::py_to_directed(py, &self.inner)
+            }
+
+            #[pyo3(signature = (path, weights=true))]
+            fn export_edgelist(
+                &self,
+                py: Python<'_>,
+                path: PathBuf,
+                weights: bool,
+            ) -> PyResult<()> {
+                py.detach(|| export_edgelist(&self.inner, &path, weights))
+                    .map_err(storage_err_to_py)
+            }
+
+            #[pyo3(signature = (path, labels=None))]
+            fn export_graphml(
+                &self,
+                py: Python<'_>,
+                path: PathBuf,
+                labels: Option<Vec<String>>,
+            ) -> PyResult<()> {
+                py.detach(|| export_graphml(&self.inner, &path, labels.as_deref()))
+                    .map_err(storage_err_to_py)
+            }
+
             #[pyo3(signature = (
                 target,
                 seed=None,
@@ -520,6 +794,28 @@ impl_graph_pymethods!(NativeMutableGraph, {
                 .detach(|| self.inner.add_weighted_edges_from(list))
                 .map_err(graph_err_to_py),
         }
+    }
+
+    #[pyo3(signature = (srcs, dsts, weights=None))]
+    fn add_edges_from_arrays(
+        &mut self,
+        py: Python<'_>,
+        srcs: &Bound<'_, PyAny>,
+        dsts: &Bound<'_, PyAny>,
+        weights: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<usize> {
+        match extract_edge_arrays(py, srcs, dsts, weights)? {
+            ExtractedEdges::Unweighted(list) => py
+                .detach(|| self.inner.add_edges_from(list))
+                .map_err(graph_err_to_py),
+            ExtractedEdges::Weighted(list) => py
+                .detach(|| self.inner.add_weighted_edges_from(list))
+                .map_err(graph_err_to_py),
+        }
+    }
+
+    fn clear(&mut self) {
+        self.inner = MutableGraph::empty(self.inner.is_directed());
     }
 
     fn remove_edge(&mut self, u: i64, v: i64) -> PyResult<()> {
@@ -674,6 +970,39 @@ impl_graph_pymethods!(NativeCsrGraph, {
             }
         }
         .map_err(graph_err_to_py)?;
+        Ok(Self { inner })
+    }
+
+    #[staticmethod]
+    #[pyo3(signature = (num_nodes, directed, offsets, destinations, weights=None))]
+    fn from_csr_arrays(
+        py: Python<'_>,
+        num_nodes: usize,
+        directed: bool,
+        offsets: &Bound<'_, PyAny>,
+        destinations: &Bound<'_, PyAny>,
+        weights: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Self> {
+        let offs = extract_1d_usize(py, offsets)?;
+        let dsts = extract_1d_node_ids(py, destinations)?;
+        let ws = extract_1d_weights(py, weights)?;
+        let num_edges = if directed {
+            dsts.len()
+        } else {
+            let mut self_loops = 0usize;
+            for u in 0..num_nodes.min(offs.len().saturating_sub(1)) {
+                for &d in &dsts[offs[u]..offs[u + 1]] {
+                    if d.as_usize() == u {
+                        self_loops += 1;
+                    }
+                }
+            }
+            (dsts.len() + self_loops) / 2
+        };
+        let props = TypedPropertyStore::new(num_nodes);
+        let inner = py
+            .detach(|| CsrGraph::from_parts(directed, num_nodes, num_edges, offs, dsts, ws, props))
+            .map_err(graph_err_to_py)?;
         Ok(Self { inner })
     }
 
@@ -836,6 +1165,238 @@ fn import_json_native(py: Python<'_>, path: PathBuf) -> PyResult<NativeCsrGraph>
     Ok(NativeCsrGraph { inner })
 }
 
+#[pyfunction]
+#[pyo3(signature = (path, directed=false))]
+fn import_edgelist_native(
+    py: Python<'_>,
+    path: PathBuf,
+    directed: bool,
+) -> PyResult<NativeMutableGraph> {
+    let inner = py
+        .detach(|| import_edgelist(&path, directed))
+        .map_err(storage_err_to_py)?;
+    Ok(NativeMutableGraph { inner })
+}
+
+#[pyfunction]
+#[pyo3(signature = (path, directed=false))]
+fn import_edgelist_labelled_native(
+    py: Python<'_>,
+    path: PathBuf,
+    directed: bool,
+) -> PyResult<(NativeMutableGraph, Vec<String>)> {
+    let (inner, labels) = py
+        .detach(|| import_edgelist_labelled(&path, directed))
+        .map_err(storage_err_to_py)?;
+    Ok((NativeMutableGraph { inner }, labels))
+}
+
+#[pyfunction]
+fn import_graphml_native(
+    py: Python<'_>,
+    path: PathBuf,
+) -> PyResult<(NativeMutableGraph, Vec<String>)> {
+    let (inner, labels) = py
+        .detach(|| import_graphml(&path))
+        .map_err(storage_err_to_py)?;
+    Ok((NativeMutableGraph { inner }, labels))
+}
+
+enum NativeGraphBorrow<'py> {
+    Mutable(PyRef<'py, NativeMutableGraph>),
+    Csr(PyRef<'py, NativeCsrGraph>),
+    Mmap(PyRef<'py, NativeMmapGraph>),
+}
+
+impl<'py> NativeGraphBorrow<'py> {
+    fn extract_any(obj: &Bound<'py, PyAny>) -> PyResult<Self> {
+        if let Ok(g) = obj.extract::<PyRef<'py, NativeMutableGraph>>() {
+            return Ok(Self::Mutable(g));
+        }
+        if let Ok(g) = obj.extract::<PyRef<'py, NativeCsrGraph>>() {
+            return Ok(Self::Csr(g));
+        }
+        if let Ok(g) = obj.extract::<PyRef<'py, NativeMmapGraph>>() {
+            return Ok(Self::Mmap(g));
+        }
+        Err(PyValueError::new_err(
+            "expected NativeMutableGraph, NativeCsrGraph, or NativeMmapGraph",
+        ))
+    }
+}
+
+macro_rules! dispatch_binary_op {
+    ($g1:expr, $g2:expr, $op:ident) => {
+        match ($g1, $g2) {
+            (NativeGraphBorrow::Mutable(a), NativeGraphBorrow::Mutable(b)) => {
+                $op(&a.inner, &b.inner)
+            }
+            (NativeGraphBorrow::Mutable(a), NativeGraphBorrow::Csr(b)) => {
+                $op(&a.inner, &b.inner)
+            }
+            (NativeGraphBorrow::Mutable(a), NativeGraphBorrow::Mmap(b)) => {
+                $op(&a.inner, &b.inner)
+            }
+            (NativeGraphBorrow::Csr(a), NativeGraphBorrow::Mutable(b)) => {
+                $op(&a.inner, &b.inner)
+            }
+            (NativeGraphBorrow::Csr(a), NativeGraphBorrow::Csr(b)) => $op(&a.inner, &b.inner),
+            (NativeGraphBorrow::Csr(a), NativeGraphBorrow::Mmap(b)) => $op(&a.inner, &b.inner),
+            (NativeGraphBorrow::Mmap(a), NativeGraphBorrow::Mutable(b)) => {
+                $op(&a.inner, &b.inner)
+            }
+            (NativeGraphBorrow::Mmap(a), NativeGraphBorrow::Csr(b)) => $op(&a.inner, &b.inner),
+            (NativeGraphBorrow::Mmap(a), NativeGraphBorrow::Mmap(b)) => {
+                $op(&a.inner, &b.inner)
+            }
+        }
+    };
+}
+
+#[pyfunction]
+fn compose_native(g1: &Bound<'_, PyAny>, g2: &Bound<'_, PyAny>) -> PyResult<NativeCsrGraph> {
+    let b1 = NativeGraphBorrow::extract_any(g1)?;
+    let b2 = NativeGraphBorrow::extract_any(g2)?;
+    let csr = dispatch_binary_op!(b1, b2, compose_graphs).map_err(graph_err_to_py)?;
+    Ok(NativeCsrGraph { inner: csr })
+}
+
+#[pyfunction]
+fn intersection_native(g1: &Bound<'_, PyAny>, g2: &Bound<'_, PyAny>) -> PyResult<NativeCsrGraph> {
+    let b1 = NativeGraphBorrow::extract_any(g1)?;
+    let b2 = NativeGraphBorrow::extract_any(g2)?;
+    let csr = dispatch_binary_op!(b1, b2, intersection_graphs).map_err(graph_err_to_py)?;
+    Ok(NativeCsrGraph { inner: csr })
+}
+
+#[pyfunction]
+fn disjoint_union_native(g1: &Bound<'_, PyAny>, g2: &Bound<'_, PyAny>) -> PyResult<NativeCsrGraph> {
+    let b1 = NativeGraphBorrow::extract_any(g1)?;
+    let b2 = NativeGraphBorrow::extract_any(g2)?;
+    let csr = dispatch_binary_op!(b1, b2, disjoint_union_graphs).map_err(graph_err_to_py)?;
+    Ok(NativeCsrGraph { inner: csr })
+}
+
+#[pyfunction]
+#[pyo3(signature = (n, directed=false))]
+fn gen_complete_graph(n: usize, directed: bool) -> PyResult<NativeMutableGraph> {
+    Ok(NativeMutableGraph {
+        inner: generators::complete_graph(n, directed).map_err(graph_err_to_py)?,
+    })
+}
+
+#[pyfunction]
+#[pyo3(signature = (n, directed=false))]
+fn gen_cycle_graph(n: usize, directed: bool) -> PyResult<NativeMutableGraph> {
+    Ok(NativeMutableGraph {
+        inner: generators::cycle_graph(n, directed).map_err(graph_err_to_py)?,
+    })
+}
+
+#[pyfunction]
+#[pyo3(signature = (n, directed=false))]
+fn gen_path_graph(n: usize, directed: bool) -> PyResult<NativeMutableGraph> {
+    Ok(NativeMutableGraph {
+        inner: generators::path_graph(n, directed).map_err(graph_err_to_py)?,
+    })
+}
+
+#[pyfunction]
+fn gen_star_graph(n: usize) -> PyResult<NativeMutableGraph> {
+    Ok(NativeMutableGraph {
+        inner: generators::star_graph(n).map_err(graph_err_to_py)?,
+    })
+}
+
+#[pyfunction]
+#[pyo3(signature = (rows, cols, periodic=false))]
+fn gen_grid_2d_graph(rows: usize, cols: usize, periodic: bool) -> PyResult<NativeMutableGraph> {
+    Ok(NativeMutableGraph {
+        inner: generators::grid_2d_graph(rows, cols, periodic).map_err(graph_err_to_py)?,
+    })
+}
+
+#[pyfunction]
+#[pyo3(signature = (n, p, seed=42, directed=false))]
+fn gen_erdos_renyi_graph(
+    py: Python<'_>,
+    n: usize,
+    p: f64,
+    seed: u64,
+    directed: bool,
+) -> PyResult<NativeMutableGraph> {
+    let inner = py
+        .detach(|| generators::erdos_renyi_graph(n, p, seed, directed))
+        .map_err(graph_err_to_py)?;
+    Ok(NativeMutableGraph { inner })
+}
+
+#[pyfunction]
+#[pyo3(signature = (n, m, seed=42, directed=false))]
+fn gen_gnm_random_graph(
+    py: Python<'_>,
+    n: usize,
+    m: usize,
+    seed: u64,
+    directed: bool,
+) -> PyResult<NativeMutableGraph> {
+    let inner = py
+        .detach(|| generators::gnm_random_graph(n, m, seed, directed))
+        .map_err(graph_err_to_py)?;
+    Ok(NativeMutableGraph { inner })
+}
+
+#[pyfunction]
+#[pyo3(signature = (n, m, seed=42))]
+fn gen_barabasi_albert_graph(
+    py: Python<'_>,
+    n: usize,
+    m: usize,
+    seed: u64,
+) -> PyResult<NativeMutableGraph> {
+    let inner = py
+        .detach(|| generators::barabasi_albert_graph(n, m, seed))
+        .map_err(graph_err_to_py)?;
+    Ok(NativeMutableGraph { inner })
+}
+
+#[pyfunction]
+#[pyo3(signature = (n, k, p, seed=42))]
+fn gen_watts_strogatz_graph(
+    py: Python<'_>,
+    n: usize,
+    k: usize,
+    p: f64,
+    seed: u64,
+) -> PyResult<NativeMutableGraph> {
+    let inner = py
+        .detach(|| generators::watts_strogatz_graph(n, k, p, seed))
+        .map_err(graph_err_to_py)?;
+    Ok(NativeMutableGraph { inner })
+}
+
+#[pyfunction]
+#[pyo3(signature = (sizes, probs, seed=42, directed=false))]
+fn gen_stochastic_block_model(
+    py: Python<'_>,
+    sizes: Vec<usize>,
+    probs: Vec<Vec<f64>>,
+    seed: u64,
+    directed: bool,
+) -> PyResult<NativeMutableGraph> {
+    let inner = py
+        .detach(|| generators::stochastic_block_model(&sizes, &probs, seed, directed))
+        .map_err(graph_err_to_py)?;
+    Ok(NativeMutableGraph { inner })
+}
+
+#[pyfunction]
+fn gen_karate_club_graph() -> PyResult<NativeMutableGraph> {
+    Ok(NativeMutableGraph {
+        inner: generators::karate_club_graph().map_err(graph_err_to_py)?,
+    })
+}
+
 #[pymodule]
 fn _kerngraph(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<NativeMutableGraph>()?;
@@ -844,6 +1405,23 @@ fn _kerngraph(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(load_snapshot_native, m)?)?;
     m.add_function(wrap_pyfunction!(import_csv_native, m)?)?;
     m.add_function(wrap_pyfunction!(import_json_native, m)?)?;
+    m.add_function(wrap_pyfunction!(import_edgelist_native, m)?)?;
+    m.add_function(wrap_pyfunction!(import_edgelist_labelled_native, m)?)?;
+    m.add_function(wrap_pyfunction!(import_graphml_native, m)?)?;
     m.add_function(wrap_pyfunction!(edge_bundle_controls_native, m)?)?;
+    m.add_function(wrap_pyfunction!(compose_native, m)?)?;
+    m.add_function(wrap_pyfunction!(intersection_native, m)?)?;
+    m.add_function(wrap_pyfunction!(disjoint_union_native, m)?)?;
+    m.add_function(wrap_pyfunction!(gen_complete_graph, m)?)?;
+    m.add_function(wrap_pyfunction!(gen_cycle_graph, m)?)?;
+    m.add_function(wrap_pyfunction!(gen_path_graph, m)?)?;
+    m.add_function(wrap_pyfunction!(gen_star_graph, m)?)?;
+    m.add_function(wrap_pyfunction!(gen_grid_2d_graph, m)?)?;
+    m.add_function(wrap_pyfunction!(gen_erdos_renyi_graph, m)?)?;
+    m.add_function(wrap_pyfunction!(gen_gnm_random_graph, m)?)?;
+    m.add_function(wrap_pyfunction!(gen_barabasi_albert_graph, m)?)?;
+    m.add_function(wrap_pyfunction!(gen_watts_strogatz_graph, m)?)?;
+    m.add_function(wrap_pyfunction!(gen_stochastic_block_model, m)?)?;
+    m.add_function(wrap_pyfunction!(gen_karate_club_graph, m)?)?;
     Ok(())
 }

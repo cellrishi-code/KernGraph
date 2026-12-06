@@ -515,3 +515,127 @@ pub fn query_result_to_py(
     d.set_item("plan_summary", res.plan_summary)?;
     Ok(d.unbind())
 }
+
+/// Extracts a 1D numeric buffer into `Vec<usize>` (supporting uintp/uint32/int32/int64).
+pub fn extract_1d_usize(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<Vec<usize>> {
+    if let Ok(buf) = PyBuffer::<usize>::get(obj) {
+        if buf.dimensions() == 1 && buf.is_c_contiguous() {
+            return Ok(buf.to_vec(py)?);
+        }
+    }
+    if let Ok(buf) = PyBuffer::<i64>::get(obj) {
+        if buf.dimensions() == 1 && buf.is_c_contiguous() {
+            let v = buf.to_vec(py)?;
+            return v
+                .into_iter()
+                .map(|x| {
+                    usize::try_from(x).map_err(|_| PyValueError::new_err("negative index in array"))
+                })
+                .collect();
+        }
+    }
+    if let Ok(buf) = PyBuffer::<u32>::get(obj) {
+        if buf.dimensions() == 1 && buf.is_c_contiguous() {
+            return Ok(buf.to_vec(py)?.into_iter().map(|x| x as usize).collect());
+        }
+    }
+    if let Ok(buf) = PyBuffer::<i32>::get(obj) {
+        if buf.dimensions() == 1 && buf.is_c_contiguous() {
+            let v = buf.to_vec(py)?;
+            return v
+                .into_iter()
+                .map(|x| {
+                    usize::try_from(x).map_err(|_| PyValueError::new_err("negative index in array"))
+                })
+                .collect();
+        }
+    }
+    let vals: Vec<i64> = obj.extract()?;
+    vals.into_iter()
+        .map(|x| usize::try_from(x).map_err(|_| PyValueError::new_err("negative index in array")))
+        .collect()
+}
+
+/// Extracts a 1D numeric buffer into `Vec<NodeId>`.
+pub fn extract_1d_node_ids(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<Vec<NodeId>> {
+    if let Ok(buf) = PyBuffer::<u32>::get(obj) {
+        if buf.dimensions() == 1 && buf.is_c_contiguous() {
+            return buf
+                .to_vec(py)?
+                .into_iter()
+                .map(|x| NodeId::try_from_usize(x as usize).map_err(crate::errors::graph_err_to_py))
+                .collect();
+        }
+    }
+    if let Ok(buf) = PyBuffer::<i64>::get(obj) {
+        if buf.dimensions() == 1 && buf.is_c_contiguous() {
+            return buf.to_vec(py)?.into_iter().map(py_to_node_id).collect();
+        }
+    }
+    if let Ok(buf) = PyBuffer::<i32>::get(obj) {
+        if buf.dimensions() == 1 && buf.is_c_contiguous() {
+            return buf
+                .to_vec(py)?
+                .into_iter()
+                .map(|x| py_to_node_id(x as i64))
+                .collect();
+        }
+    }
+    let vals: Vec<i64> = obj.extract()?;
+    vals.into_iter().map(py_to_node_id).collect()
+}
+
+/// Extracts optional 1D weights into `Vec<f64>`.
+pub fn extract_1d_weights(
+    py: Python<'_>,
+    weights_obj: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Option<Vec<f64>>> {
+    let Some(w_any) = weights_obj else {
+        return Ok(None);
+    };
+    if let Ok(buf) = PyBuffer::<f64>::get(w_any) {
+        if buf.dimensions() == 1 && buf.is_c_contiguous() {
+            return Ok(Some(buf.to_vec(py)?));
+        }
+    }
+    if let Ok(buf) = PyBuffer::<f32>::get(w_any) {
+        if buf.dimensions() == 1 && buf.is_c_contiguous() {
+            return Ok(Some(buf.to_vec(py)?.into_iter().map(|x| x as f64).collect()));
+        }
+    }
+    Ok(Some(w_any.extract::<Vec<f64>>()?))
+}
+
+/// Extracts separate 1D `(srcs, dsts, weights)` arrays into `ExtractedEdges`.
+pub fn extract_edge_arrays(
+    py: Python<'_>,
+    srcs_obj: &Bound<'_, PyAny>,
+    dsts_obj: &Bound<'_, PyAny>,
+    weights_obj: Option<&Bound<'_, PyAny>>,
+) -> PyResult<ExtractedEdges> {
+    let srcs = extract_1d_node_ids(py, srcs_obj)?;
+    let dsts = extract_1d_node_ids(py, dsts_obj)?;
+    if srcs.len() != dsts.len() {
+        return Err(PyValueError::new_err(
+            "srcs and dsts arrays must have the same length",
+        ));
+    }
+    if let Some(ws) = extract_1d_weights(py, weights_obj)? {
+        if ws.len() != srcs.len() {
+            return Err(PyValueError::new_err(
+                "weights length must match srcs/dsts length",
+            ));
+        }
+        let edges = srcs
+            .into_iter()
+            .zip(dsts)
+            .zip(ws)
+            .map(|((u, v), w)| (u, v, w))
+            .collect();
+        Ok(ExtractedEdges::Weighted(edges))
+    } else {
+        Ok(ExtractedEdges::Unweighted(
+            srcs.into_iter().zip(dsts).collect(),
+        ))
+    }
+}

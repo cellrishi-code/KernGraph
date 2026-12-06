@@ -121,6 +121,121 @@ pub trait GraphView: Sync {
 
     /// Detailed memory usage breakdown for this graph.
     fn memory_report(&self) -> MemoryReport;
+
+    /// Collects outgoing neighbor IDs for `node`.
+    fn out_neighbors_vec(&self, node: NodeId) -> Vec<NodeId>
+    where
+        Self: Sized,
+    {
+        if !self.has_node(node) {
+            return Vec::new();
+        }
+        if let Some(slice) = self.out_neighbors_slice(node) {
+            return slice.to_vec();
+        }
+        let mut out = Vec::with_capacity(self.out_degree(node));
+        self.visit_out_neighbors(node, |v, _| out.push(v));
+        out
+    }
+
+    /// Collects incoming neighbor IDs for `node` (equals out-neighbors on undirected graphs).
+    fn in_neighbors_vec(&self, node: NodeId) -> Vec<NodeId>
+    where
+        Self: Sized,
+    {
+        if !self.has_node(node) {
+            return Vec::new();
+        }
+        if !self.is_directed() {
+            return self.out_neighbors_vec(node);
+        }
+        let mut incoming = Vec::with_capacity(self.in_degree(node));
+        for u_idx in 0..self.node_capacity() {
+            let u = NodeId(u_idx as u32);
+            if self.has_node(u) && self.has_edge(u, node) {
+                incoming.push(u);
+            }
+        }
+        incoming
+    }
+}
+
+/// Compact CSR-backed incoming adjacency index built on demand from any `GraphView`.
+#[derive(Clone, Debug)]
+pub struct ReverseIndex {
+    pub offsets: Vec<usize>,
+    pub sources: Vec<NodeId>,
+    pub weights: Option<Vec<f64>>,
+}
+
+impl ReverseIndex {
+    /// Builds a reverse adjacency CSR index in O(V + E).
+    pub fn build<G: GraphView>(graph: &G, weighted: bool) -> Self {
+        let n = graph.node_capacity();
+        let mut counts = vec![0usize; n];
+        for u_idx in 0..n {
+            let u = NodeId(u_idx as u32);
+            if !graph.has_node(u) {
+                continue;
+            }
+            graph.visit_out_neighbors(u, |v, _| {
+                counts[v.as_usize()] += 1;
+            });
+        }
+        let mut offsets = Vec::with_capacity(n + 1);
+        offsets.push(0);
+        let mut total = 0usize;
+        for &c in &counts {
+            total += c;
+            offsets.push(total);
+        }
+        let mut sources = vec![NodeId::TOMBSTONE; total];
+        let mut weights_vec = if weighted {
+            vec![1.0f64; total]
+        } else {
+            Vec::new()
+        };
+        let mut cursor = offsets[..n].to_vec();
+        for u_idx in 0..n {
+            let u = NodeId(u_idx as u32);
+            if !graph.has_node(u) {
+                continue;
+            }
+            graph.visit_out_neighbors(u, |v, w| {
+                let vi = v.as_usize();
+                let pos = cursor[vi];
+                cursor[vi] += 1;
+                sources[pos] = u;
+                if weighted {
+                    weights_vec[pos] = w;
+                }
+            });
+        }
+        Self {
+            offsets,
+            sources,
+            weights: if weighted { Some(weights_vec) } else { None },
+        }
+    }
+
+    #[inline]
+    pub fn in_neighbors(&self, node: NodeId) -> &[NodeId] {
+        let idx = node.as_usize();
+        if idx + 1 >= self.offsets.len() {
+            return &[];
+        }
+        &self.sources[self.offsets[idx]..self.offsets[idx + 1]]
+    }
+
+    #[inline]
+    pub fn in_weights(&self, node: NodeId) -> Option<&[f64]> {
+        let ws = self.weights.as_ref()?;
+        let idx = node.as_usize();
+        if idx + 1 >= self.offsets.len() {
+            return Some(&[]);
+        }
+        Some(&ws[self.offsets[idx]..self.offsets[idx + 1]])
+    }
 }
 
 /// Partition metadata describing how a graph's vertices are assigned to shards.

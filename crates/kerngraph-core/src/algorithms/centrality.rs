@@ -1,10 +1,11 @@
 use std::cmp::Ordering;
-use std::collections::{BinaryHeap, VecDeque};
+use std::collections::{BinaryHeap, HashMap, VecDeque};
 
 use rayon::prelude::*;
 
+use crate::error::{GraphError, Result};
 use crate::node::NodeId;
-use crate::storage::GraphView;
+use crate::storage::{GraphView, ReverseIndex};
 use crate::workspace::CentralityWorkspace;
 
 /// Result of PageRank computation.
@@ -755,4 +756,518 @@ pub fn betweenness_centrality<G: GraphView>(
         *x = *x * scale * norm;
     }
     cb
+}
+
+/// Result of HITS (Hubs and Authorities) computation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HitsResult {
+    pub hubs: Vec<f64>,
+    pub authorities: Vec<f64>,
+    pub iterations: usize,
+    pub converged: bool,
+}
+
+#[inline]
+fn run_with_optional_pool<T: Send, F: FnOnce() -> T + Send>(workers: Option<usize>, f: F) -> T {
+    if let Some(w) = workers {
+        if let Ok(pool) = rayon::ThreadPoolBuilder::new().num_threads(w.max(1)).build() {
+            return pool.install(f);
+        }
+    }
+    f()
+}
+
+/// Computes HITS hubs and authorities scores via power iteration.
+pub fn hits<G: GraphView>(
+    graph: &G,
+    max_iter: usize,
+    tol: f64,
+    normalized: bool,
+) -> Result<HitsResult> {
+    let n_cap = graph.node_capacity();
+    let n_active = graph.node_count();
+    if n_active == 0 {
+        return Ok(HitsResult {
+            hubs: Vec::new(),
+            authorities: Vec::new(),
+            iterations: 0,
+            converged: true,
+        });
+    }
+    if graph.edge_count() == 0 {
+        let init = if normalized { 1.0 / (n_active as f64) } else { 0.0 };
+        let mut hubs = vec![0.0f64; n_cap];
+        let mut authorities = vec![0.0f64; n_cap];
+        for i in 0..n_cap {
+            if graph.has_node(NodeId(i as u32)) {
+                hubs[i] = init;
+                authorities[i] = init;
+            }
+        }
+        return Ok(HitsResult {
+            hubs,
+            authorities,
+            iterations: 0,
+            converged: true,
+        });
+    }
+
+    let rev = if graph.is_directed() {
+        Some(ReverseIndex::build(graph, true))
+    } else {
+        None
+    };
+
+    let init = 1.0 / (n_active as f64);
+    let mut hubs = vec![0.0f64; n_cap];
+    for i in 0..n_cap {
+        if graph.has_node(NodeId(i as u32)) {
+            hubs[i] = init;
+        }
+    }
+    let mut auth = vec![0.0f64; n_cap];
+    let mut next_hubs = vec![0.0f64; n_cap];
+    let mut converged = false;
+    let mut iters = 0usize;
+
+    for iter in 0..max_iter.max(1) {
+        iters = iter + 1;
+        auth.fill(0.0);
+        if let Some(ref rev_idx) = rev {
+            for v_idx in 0..n_cap {
+                if !graph.has_node(NodeId(v_idx as u32)) {
+                    continue;
+                }
+                let v = NodeId(v_idx as u32);
+                let mut sum = 0.0f64;
+                let srcs = rev_idx.in_neighbors(v);
+                let ws = rev_idx.in_weights(v).unwrap();
+                for (&u, &w) in srcs.iter().zip(ws.iter()) {
+                    sum += hubs[u.as_usize()] * w;
+                }
+                auth[v_idx] = sum;
+            }
+        } else {
+            for u_idx in 0..n_cap {
+                let u = NodeId(u_idx as u32);
+                if !graph.has_node(u) {
+                    continue;
+                }
+                let hu = hubs[u_idx];
+                graph.visit_out_neighbors(u, |v, w| {
+                    auth[v.as_usize()] += hu * w;
+                });
+            }
+        }
+
+        let max_a = auth.iter().copied().fold(0.0f64, f64::max);
+        if max_a > 0.0 {
+            for a in &mut auth {
+                *a /= max_a;
+            }
+        }
+
+        next_hubs.fill(0.0);
+        for u_idx in 0..n_cap {
+            let u = NodeId(u_idx as u32);
+            if !graph.has_node(u) {
+                continue;
+            }
+            let mut sum = 0.0f64;
+            graph.visit_out_neighbors(u, |v, w| {
+                sum += auth[v.as_usize()] * w;
+            });
+            next_hubs[u_idx] = sum;
+        }
+
+        let max_h = next_hubs.iter().copied().fold(0.0f64, f64::max);
+        if max_h > 0.0 {
+            for h in &mut next_hubs {
+                *h /= max_h;
+            }
+        }
+
+        let err: f64 = next_hubs
+            .iter()
+            .zip(hubs.iter())
+            .map(|(a, b)| (a - b).abs())
+            .sum();
+        std::mem::swap(&mut hubs, &mut next_hubs);
+        if err < (n_active as f64) * tol {
+            converged = true;
+            break;
+        }
+    }
+
+    if normalized {
+        let sum_h: f64 = hubs.iter().sum();
+        if sum_h > 0.0 {
+            for h in &mut hubs {
+                *h /= sum_h;
+            }
+        }
+        let sum_a: f64 = auth.iter().sum();
+        if sum_a > 0.0 {
+            for a in &mut auth {
+                *a /= sum_a;
+            }
+        }
+    }
+
+    Ok(HitsResult {
+        hubs,
+        authorities: auth,
+        iterations: iters,
+        converged,
+    })
+}
+
+/// Computes eigenvector centrality via L2-normalized power iteration.
+pub fn eigenvector_centrality<G: GraphView>(
+    graph: &G,
+    max_iter: usize,
+    tol: f64,
+    weighted: bool,
+) -> Result<Vec<f64>> {
+    let n_cap = graph.node_capacity();
+    let n_active = graph.node_count();
+    if n_active == 0 {
+        return Ok(Vec::new());
+    }
+    let init = 1.0 / (n_active as f64).sqrt();
+    let mut x = vec![0.0f64; n_cap];
+    for i in 0..n_cap {
+        if graph.has_node(NodeId(i as u32)) {
+            x[i] = init;
+        }
+    }
+    let mut x_next = vec![0.0f64; n_cap];
+
+    for _ in 0..max_iter.max(1) {
+        x_next.clone_from_slice(&x);
+        for u_idx in 0..n_cap {
+            let u = NodeId(u_idx as u32);
+            if !graph.has_node(u) {
+                continue;
+            }
+            let xu = x[u_idx];
+            graph.visit_out_neighbors(u, |v, w| {
+                let weight = if weighted { w } else { 1.0 };
+                x_next[v.as_usize()] += xu * weight;
+            });
+        }
+        let norm: f64 = x_next.iter().map(|v| v * v).sum::<f64>().sqrt();
+        if norm == 0.0 {
+            return Ok(x);
+        }
+        let inv = 1.0 / norm;
+        for v in &mut x_next {
+            *v *= inv;
+        }
+        let err: f64 = x_next
+            .iter()
+            .zip(x.iter())
+            .map(|(a, b)| (a - b).abs())
+            .sum();
+        std::mem::swap(&mut x, &mut x_next);
+        if err < (n_active as f64) * tol {
+            return Ok(x);
+        }
+    }
+
+    Err(GraphError::PropertyError(format!(
+        "eigenvector_centrality failed to converge within {max_iter} iterations"
+    )))
+}
+
+/// Computes Katz centrality `x_{t+1}[v] = alpha * sum_{u->v} w_{uv} * x_t[u] + beta`.
+pub fn katz_centrality<G: GraphView>(
+    graph: &G,
+    alpha: f64,
+    beta: f64,
+    max_iter: usize,
+    tol: f64,
+    weighted: bool,
+    normalized: bool,
+) -> Result<Vec<f64>> {
+    let n_cap = graph.node_capacity();
+    let n_active = graph.node_count();
+    if n_active == 0 {
+        return Ok(Vec::new());
+    }
+    let mut x = vec![0.0f64; n_cap];
+    let mut x_next = vec![0.0f64; n_cap];
+    let mut active = Vec::with_capacity(n_active);
+    for i in 0..n_cap {
+        if graph.has_node(NodeId(i as u32)) {
+            active.push(i);
+        }
+    }
+
+    for _ in 0..max_iter.max(1) {
+        x_next.fill(0.0);
+        for &i in &active {
+            x_next[i] = beta;
+        }
+        for &u_idx in &active {
+            let xu = x[u_idx];
+            if xu == 0.0 {
+                continue;
+            }
+            graph.visit_out_neighbors(NodeId(u_idx as u32), |v, w| {
+                let weight = if weighted { w } else { 1.0 };
+                x_next[v.as_usize()] += alpha * xu * weight;
+            });
+        }
+        let err: f64 = active
+            .iter()
+            .map(|&i| (x_next[i] - x[i]).abs())
+            .sum();
+        std::mem::swap(&mut x, &mut x_next);
+        if err < (n_active as f64) * tol {
+            if normalized {
+                let norm: f64 = active.iter().map(|&i| x[i] * x[i]).sum::<f64>().sqrt();
+                if norm > 0.0 {
+                    for &i in &active {
+                        x[i] /= norm;
+                    }
+                }
+            }
+            return Ok(x);
+        }
+    }
+
+    Err(GraphError::PropertyError(format!(
+        "katz_centrality failed to converge within {max_iter} iterations"
+    )))
+}
+
+/// Computes harmonic centrality `H(v) = sum_{u != v} 1 / d(u, v)` matching NetworkX semantics.
+pub fn harmonic_centrality<G: GraphView>(
+    graph: &G,
+    parallel: bool,
+    workers: Option<usize>,
+) -> Vec<f64> {
+    let n_cap = graph.node_capacity();
+    let n_active = graph.node_count();
+    if n_active <= 1 {
+        return vec![0.0; n_cap];
+    }
+    let active: Vec<usize> = (0..n_cap)
+        .filter(|&i| graph.has_node(NodeId(i as u32)))
+        .collect();
+
+    let single_source = |s: usize| -> Vec<f64> {
+        let mut dist = vec![-1i32; n_cap];
+        let mut contrib = vec![0.0f64; n_cap];
+        let mut queue = VecDeque::new();
+        dist[s] = 0;
+        queue.push_back(s);
+        while let Some(u) = queue.pop_front() {
+            let d = dist[u] + 1;
+            graph.visit_out_neighbors(NodeId(u as u32), |v_id, _| {
+                let v = v_id.as_usize();
+                if dist[v] < 0 {
+                    dist[v] = d;
+                    contrib[v] = 1.0 / (d as f64);
+                    queue.push_back(v);
+                }
+            });
+        }
+        contrib
+    };
+
+    if parallel {
+        run_with_optional_pool(workers, || {
+            active
+                .par_iter()
+                .map(|&s| single_source(s))
+                .reduce(
+                    || vec![0.0f64; n_cap],
+                    |mut a, b| {
+                        for (x, y) in a.iter_mut().zip(b.iter()) {
+                            *x += *y;
+                        }
+                        a
+                    },
+                )
+        })
+    } else {
+        let mut scores = vec![0.0f64; n_cap];
+        for &s in &active {
+            let local = single_source(s);
+            for (x, y) in scores.iter_mut().zip(local.iter()) {
+                *x += *y;
+            }
+        }
+        scores
+    }
+}
+
+/// Computes Brandes edge betweenness centrality, returning `((u, v), score)` for each edge.
+pub fn edge_betweenness_centrality<G: GraphView>(
+    graph: &G,
+    normalized: bool,
+    weighted: bool,
+    parallel: bool,
+    workers: Option<usize>,
+) -> Vec<(NodeId, NodeId, f64)> {
+    let n_cap = graph.node_capacity();
+    let n_active = graph.node_count();
+    let mut edge_list: Vec<(NodeId, NodeId)> = Vec::with_capacity(graph.edge_count());
+    let mut edge_to_idx: HashMap<(u32, u32), usize> = HashMap::with_capacity(graph.edge_count());
+
+    for u_idx in 0..n_cap {
+        let u = NodeId(u_idx as u32);
+        if !graph.has_node(u) {
+            continue;
+        }
+        graph.visit_out_neighbors(u, |v, _| {
+            if graph.is_directed() || u <= v {
+                let key = (u.0, v.0);
+                edge_to_idx.entry(key).or_insert_with(|| {
+                    let id = edge_list.len();
+                    edge_list.push((u, v));
+                    id
+                });
+            }
+        });
+    }
+
+    let m = edge_list.len();
+    if m == 0 || n_active <= 1 {
+        return edge_list.into_iter().map(|(u, v)| (u, v, 0.0)).collect();
+    }
+
+    let active: Vec<usize> = (0..n_cap)
+        .filter(|&i| graph.has_node(NodeId(i as u32)))
+        .collect();
+    let directed = graph.is_directed();
+
+    let single_source_edges = |s: usize| -> Vec<f64> {
+        let mut stack: Vec<usize> = Vec::new();
+        let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n_cap];
+        let mut sigma = vec![0.0f64; n_cap];
+        sigma[s] = 1.0;
+
+        if !weighted {
+            let mut dist = vec![-1i64; n_cap];
+            dist[s] = 0;
+            let mut queue = VecDeque::new();
+            queue.push_back(s);
+            while let Some(v) = queue.pop_front() {
+                stack.push(v);
+                let d_v = dist[v];
+                graph.visit_out_neighbors(NodeId(v as u32), |w_id, _| {
+                    let w = w_id.as_usize();
+                    if dist[w] < 0 {
+                        dist[w] = d_v + 1;
+                        queue.push_back(w);
+                    }
+                    if dist[w] == d_v + 1 {
+                        sigma[w] += sigma[v];
+                        preds[w].push(v);
+                    }
+                });
+            }
+        } else {
+            let mut dist = vec![f64::INFINITY; n_cap];
+            dist[s] = 0.0;
+            let mut heap = BinaryHeap::new();
+            heap.push(WeightedState {
+                dist: 0.0,
+                node: NodeId(s as u32),
+            });
+            let mut seen = vec![false; n_cap];
+            while let Some(WeightedState { dist: d_v, node: v_id }) = heap.pop() {
+                let v = v_id.as_usize();
+                if seen[v] {
+                    continue;
+                }
+                seen[v] = true;
+                stack.push(v);
+                graph.visit_out_neighbors(v_id, |w_id, weight| {
+                    let w = w_id.as_usize();
+                    let alt = d_v + weight.max(0.0);
+                    if alt + 1e-12 < dist[w] {
+                        dist[w] = alt;
+                        sigma[w] = sigma[v];
+                        preds[w].clear();
+                        preds[w].push(v);
+                        heap.push(WeightedState {
+                            dist: alt,
+                            node: w_id,
+                        });
+                    } else if (alt - dist[w]).abs() <= 1e-12 {
+                        sigma[w] += sigma[v];
+                        preds[w].push(v);
+                    }
+                });
+            }
+        }
+
+        let mut delta = vec![0.0f64; n_cap];
+        let mut local = vec![0.0f64; m];
+        while let Some(w) = stack.pop() {
+            for &v in &preds[w] {
+                if sigma[w] > 0.0 {
+                    let c = (sigma[v] / sigma[w]) * (1.0 + delta[w]);
+                    let key = if directed || v <= w {
+                        (v as u32, w as u32)
+                    } else {
+                        (w as u32, v as u32)
+                    };
+                    if let Some(&eidx) = edge_to_idx.get(&key) {
+                        local[eidx] += c;
+                    }
+                    delta[v] += c;
+                }
+            }
+        }
+        local
+    };
+
+    let mut totals = if parallel {
+        run_with_optional_pool(workers, || {
+            active
+                .par_iter()
+                .map(|&s| single_source_edges(s))
+                .reduce(
+                    || vec![0.0f64; m],
+                    |mut a, b| {
+                        for (x, y) in a.iter_mut().zip(b.iter()) {
+                            *x += *y;
+                        }
+                        a
+                    },
+                )
+        })
+    } else {
+        let mut acc = vec![0.0f64; m];
+        for &s in &active {
+            let local = single_source_edges(s);
+            for (x, y) in acc.iter_mut().zip(local.iter()) {
+                *x += *y;
+            }
+        }
+        acc
+    };
+
+    let scale = if directed { 1.0 } else { 0.5 };
+    let norm = if normalized && n_active > 1 {
+        let n = n_active as f64;
+        if directed {
+            1.0 / (n * (n - 1.0))
+        } else {
+            2.0 / (n * (n - 1.0))
+        }
+    } else {
+        1.0
+    };
+
+    edge_list
+        .into_iter()
+        .zip(totals.drain(..))
+        .map(|((u, v), s)| (u, v, s * scale * norm))
+        .collect()
 }

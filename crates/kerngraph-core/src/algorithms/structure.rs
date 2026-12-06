@@ -1,7 +1,10 @@
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 
 use rayon::prelude::*;
 
+use crate::algorithms::connectivity::{
+    connected_components, strongly_connected_components, weakly_connected_components,
+};
 use crate::error::{GraphError, Result};
 use crate::node::NodeId;
 use crate::storage::{CsrGraph, GraphView};
@@ -561,4 +564,333 @@ pub fn ego_graph<G: GraphView>(
     }
 
     induced_subgraph(graph, &nodes)
+}
+
+/// Colors vertices greedily using `"largest_first"`, `"smallest_last"`, or `"random_sequential"`.
+///
+/// Returns `colors` indexed by node slot (`usize::MAX` for inactive slots).
+pub fn greedy_color<G: GraphView>(graph: &G, strategy: &str) -> Result<Vec<usize>> {
+    let n = graph.node_capacity();
+    let mut colors = vec![usize::MAX; n];
+    if graph.node_count() == 0 {
+        return Ok(colors);
+    }
+
+    // Collect undirected neighbor lists so directed graphs also respect both directions
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut active: Vec<usize> = Vec::with_capacity(graph.node_count());
+    for i in 0..n {
+        let u = NodeId(i as u32);
+        if !graph.has_node(u) {
+            continue;
+        }
+        active.push(i);
+        graph.visit_out_neighbors(u, |v, _| {
+            let vi = v.as_usize();
+            if vi != i {
+                adj[i].push(vi);
+                if graph.is_directed() {
+                    adj[vi].push(i);
+                }
+            }
+        });
+    }
+    for &i in &active {
+        adj[i].sort_unstable();
+        adj[i].dedup();
+    }
+
+    let order: Vec<usize> = match strategy {
+        "largest_first" => {
+            let mut o = active.clone();
+            o.sort_by(|&a, &b| adj[b].len().cmp(&adj[a].len()).then_with(|| a.cmp(&b)));
+            o
+        }
+        "smallest_last" => {
+            let mut deg: Vec<usize> = (0..n).map(|i| adj[i].len()).collect();
+            let mut removed = vec![false; n];
+            let mut rev_order = Vec::with_capacity(active.len());
+            for _ in 0..active.len() {
+                let mut best = None;
+                let mut best_d = usize::MAX;
+                for &u in &active {
+                    if !removed[u] && deg[u] < best_d {
+                        best_d = deg[u];
+                        best = Some(u);
+                    }
+                }
+                if let Some(u) = best {
+                    removed[u] = true;
+                    rev_order.push(u);
+                    for &v in &adj[u] {
+                        if !removed[v] {
+                            deg[v] = deg[v].saturating_sub(1);
+                        }
+                    }
+                }
+            }
+            rev_order.reverse();
+            rev_order
+        }
+        "sequential" | "random_sequential" => active.clone(),
+        other => {
+            return Err(GraphError::PropertyError(format!(
+                "Unsupported greedy_color strategy '{other}'. Expected 'largest_first', 'smallest_last', or 'sequential'."
+            )));
+        }
+    };
+
+    let mut seen_stamp = 0usize;
+    let mut color_stamp = vec![0usize; n + 1];
+
+    for u in order {
+        seen_stamp += 1;
+        for &v in &adj[u] {
+            let c = colors[v];
+            if c != usize::MAX && c < color_stamp.len() {
+                color_stamp[c] = seen_stamp;
+            }
+        }
+        let mut chosen = 0usize;
+        while chosen < color_stamp.len() && color_stamp[chosen] == seen_stamp {
+            chosen += 1;
+        }
+        if chosen >= color_stamp.len() {
+            color_stamp.resize(chosen + 1, 0);
+        }
+        colors[u] = chosen;
+    }
+
+    Ok(colors)
+}
+
+/// Computes the SCC condensation DAG of a directed graph.
+///
+/// Returns `(condensation_csr, node_to_scc_id)` where `node_to_scc_id[slot]` is `usize::MAX` for inactive slots.
+pub fn condensation<G: GraphView>(graph: &G) -> Result<(CsrGraph, Vec<usize>)> {
+    if !graph.is_directed() {
+        return Err(GraphError::RequiresDirected);
+    }
+    let sccs = strongly_connected_components(graph);
+    let n_cap = graph.node_capacity();
+    let mut node_to_scc = vec![usize::MAX; n_cap];
+    for (cid, comp) in sccs.iter().enumerate() {
+        for &u in comp {
+            node_to_scc[u.as_usize()] = cid;
+        }
+    }
+
+    let mut seen_edges: HashSet<(u32, u32)> = HashSet::new();
+    let mut edges: Vec<(NodeId, NodeId)> = Vec::new();
+    for u_idx in 0..n_cap {
+        let u = NodeId(u_idx as u32);
+        if !graph.has_node(u) {
+            continue;
+        }
+        let cu = node_to_scc[u_idx] as u32;
+        graph.visit_out_neighbors(u, |v, _| {
+            let cv = node_to_scc[v.as_usize()] as u32;
+            if cu != cv && seen_edges.insert((cu, cv)) {
+                edges.push((NodeId(cu), NodeId(cv)));
+            }
+        });
+    }
+
+    let csr = CsrGraph::from_edges(sccs.len(), true, &edges, None)?;
+    Ok((csr, node_to_scc))
+}
+
+fn weak_component_count<G: GraphView>(graph: &G) -> usize {
+    if graph.is_directed() {
+        weakly_connected_components(graph).len()
+    } else {
+        connected_components(graph).len()
+    }
+}
+
+/// Returns `true` if `graph` is a forest (acyclic with at least one node).
+pub fn is_forest<G: GraphView>(graph: &G) -> bool {
+    let n = graph.node_count();
+    if n == 0 {
+        return false;
+    }
+    let m = graph.edge_count();
+    let c = weak_component_count(graph);
+    m + c == n
+}
+
+/// Returns `true` if `graph` is a tree (connected forest with at least one node).
+pub fn is_tree<G: GraphView>(graph: &G) -> bool {
+    let n = graph.node_count();
+    if n == 0 {
+        return false;
+    }
+    graph.edge_count() + 1 == n && weak_component_count(graph) == 1
+}
+
+/// Returns `true` if `graph` has an Eulerian circuit.
+pub fn is_eulerian<G: GraphView>(graph: &G) -> bool {
+    let n = graph.node_capacity();
+    if graph.node_count() == 0 {
+        return false;
+    }
+    if graph.is_directed() {
+        for i in 0..n {
+            let u = NodeId(i as u32);
+            if graph.has_node(u) && graph.in_degree(u) != graph.out_degree(u) {
+                return false;
+            }
+        }
+        let sccs = strongly_connected_components(graph);
+        let non_trivial_sccs = sccs
+            .iter()
+            .filter(|comp| comp.iter().any(|&u| graph.out_degree(u) > 0 || graph.in_degree(u) > 0))
+            .count();
+        non_trivial_sccs <= 1 && (graph.edge_count() > 0 || graph.node_count() == 1)
+    } else {
+        for i in 0..n {
+            let u = NodeId(i as u32);
+            if graph.has_node(u) && graph.out_degree(u) % 2 != 0 {
+                return false;
+            }
+        }
+        let comps = connected_components(graph);
+        let non_trivial = comps
+            .iter()
+            .filter(|comp| comp.iter().any(|&u| graph.out_degree(u) > 0))
+            .count();
+        non_trivial <= 1 && (graph.edge_count() > 0 || graph.node_count() == 1)
+    }
+}
+
+/// Returns `true` if `graph` contains an Eulerian trail/path.
+pub fn has_eulerian_path<G: GraphView>(graph: &G) -> bool {
+    if graph.node_count() == 0 {
+        return false;
+    }
+    if is_eulerian(graph) {
+        return true;
+    }
+    let n = graph.node_capacity();
+    if graph.is_directed() {
+        if weak_component_count(graph) > 1
+            && weakly_connected_components(graph)
+                .iter()
+                .filter(|c| c.iter().any(|&u| graph.out_degree(u) + graph.in_degree(u) > 0))
+                .count()
+                > 1
+        {
+            return false;
+        }
+        let mut plus_one = 0usize;
+        let mut minus_one = 0usize;
+        for i in 0..n {
+            let u = NodeId(i as u32);
+            if !graph.has_node(u) {
+                continue;
+            }
+            let out_d = graph.out_degree(u) as isize;
+            let in_d = graph.in_degree(u) as isize;
+            match out_d - in_d {
+                0 => {}
+                1 => plus_one += 1,
+                -1 => minus_one += 1,
+                _ => return false,
+            }
+        }
+        (plus_one == 1 && minus_one == 1) || (plus_one == 0 && minus_one == 0)
+    } else {
+        let non_trivial = connected_components(graph)
+            .iter()
+            .filter(|c| c.iter().any(|&u| graph.out_degree(u) > 0))
+            .count();
+        if non_trivial > 1 {
+            return false;
+        }
+        let odd = (0..n)
+            .filter(|&i| {
+                let u = NodeId(i as u32);
+                graph.has_node(u) && graph.out_degree(u) % 2 == 1
+            })
+            .count();
+        odd == 0 || odd == 2
+    }
+}
+
+/// Computes an Eulerian circuit via Hierholzer's algorithm.
+pub fn eulerian_circuit<G: GraphView>(
+    graph: &G,
+    source: Option<NodeId>,
+) -> Result<Vec<(NodeId, NodeId)>> {
+    if !is_eulerian(graph) {
+        return Err(GraphError::PropertyError("Graph is not Eulerian".into()));
+    }
+    if graph.edge_count() == 0 {
+        return Ok(Vec::new());
+    }
+    let n = graph.node_capacity();
+    let start = if let Some(s) = source {
+        if !graph.has_node(s) {
+            return Err(GraphError::NodeNotFound(s));
+        }
+        s.as_usize()
+    } else {
+        (0..n)
+            .find(|&i| {
+                let u = NodeId(i as u32);
+                graph.has_node(u) && graph.out_degree(u) > 0
+            })
+            .unwrap_or(0)
+    };
+
+    // Build indexed edge pool for Hierholzer traversal
+    let mut adj: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n];
+    let mut edge_count = 0usize;
+    for u_idx in 0..n {
+        let u = NodeId(u_idx as u32);
+        if !graph.has_node(u) {
+            continue;
+        }
+        graph.visit_out_neighbors(u, |v, _| {
+            let vi = v.as_usize();
+            if graph.is_directed() {
+                let eid = edge_count;
+                edge_count += 1;
+                adj[u_idx].push((vi, eid));
+            } else if u_idx <= vi {
+                let eid = edge_count;
+                edge_count += 1;
+                adj[u_idx].push((vi, eid));
+                if u_idx != vi {
+                    adj[vi].push((u_idx, eid));
+                }
+            }
+        });
+    }
+
+    let mut used = vec![false; edge_count];
+    let mut ptr = vec![0usize; n];
+    let mut stack = vec![start];
+    let mut circuit_nodes: Vec<usize> = Vec::with_capacity(edge_count + 1);
+
+    while let Some(&u) = stack.last() {
+        while ptr[u] < adj[u].len() && used[adj[u][ptr[u]].1] {
+            ptr[u] += 1;
+        }
+        if ptr[u] < adj[u].len() {
+            let (v, eid) = adj[u][ptr[u]];
+            ptr[u] += 1;
+            used[eid] = true;
+            stack.push(v);
+        } else {
+            circuit_nodes.push(stack.pop().unwrap());
+        }
+    }
+
+    circuit_nodes.reverse();
+    let mut edges = Vec::with_capacity(circuit_nodes.len().saturating_sub(1));
+    for w in circuit_nodes.windows(2) {
+        edges.push((NodeId(w[0] as u32), NodeId(w[1] as u32)));
+    }
+    Ok(edges)
 }

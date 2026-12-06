@@ -1,8 +1,9 @@
-use std::collections::VecDeque;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, VecDeque};
 
 use crate::error::{GraphError, Result};
 use crate::node::NodeId;
-use crate::storage::GraphView;
+use crate::storage::{GraphView, ReverseIndex};
 
 /// Computes a topological ordering of a directed acyclic graph (DAG) using Kahn's algorithm.
 ///
@@ -136,4 +137,134 @@ pub fn dag_longest_path<G: GraphView>(graph: &G) -> Result<(f64, Vec<NodeId>)> {
     }
     path.reverse();
     Ok((best_dist, path))
+}
+
+/// Computes lexicographically smallest topological sort order by NodeId.
+pub fn lexicographical_topological_sort<G: GraphView>(graph: &G) -> Result<Vec<NodeId>> {
+    if !graph.is_directed() {
+        return Err(GraphError::RequiresDirected);
+    }
+    let n = graph.node_capacity();
+    let active = graph.node_count();
+    let mut in_deg = vec![0usize; n];
+    let mut heap: BinaryHeap<Reverse<NodeId>> = BinaryHeap::new();
+
+    for i in 0..n {
+        let u = NodeId(i as u32);
+        if graph.has_node(u) {
+            let d = graph.in_degree(u);
+            in_deg[i] = d;
+            if d == 0 {
+                heap.push(Reverse(u));
+            }
+        }
+    }
+
+    let mut order = Vec::with_capacity(active);
+    while let Some(Reverse(u)) = heap.pop() {
+        order.push(u);
+        graph.visit_out_neighbors(u, |v, _| {
+            let vi = v.as_usize();
+            in_deg[vi] = in_deg[vi].saturating_sub(1);
+            if in_deg[vi] == 0 {
+                heap.push(Reverse(v));
+            }
+        });
+    }
+
+    if order.len() != active {
+        Err(GraphError::CycleDetected)
+    } else {
+        Ok(order)
+    }
+}
+
+/// Returns all ancestors of `node` (nodes that can reach `node`), excluding `node`.
+pub fn dag_ancestors<G: GraphView>(graph: &G, node: NodeId) -> Result<Vec<NodeId>> {
+    if !graph.has_node(node) {
+        return Err(GraphError::NodeNotFound(node));
+    }
+    let rev = ReverseIndex::build(graph, false);
+    let mut visited = vec![false; graph.node_capacity()];
+    let mut queue = VecDeque::new();
+    visited[node.as_usize()] = true;
+    queue.push_back(node);
+    let mut ancestors = Vec::new();
+
+    while let Some(v) = queue.pop_front() {
+        for &u in rev.in_neighbors(v) {
+            let ui = u.as_usize();
+            if !visited[ui] {
+                visited[ui] = true;
+                ancestors.push(u);
+                queue.push_back(u);
+            }
+        }
+    }
+    Ok(ancestors)
+}
+
+/// Returns all descendants of `node` (nodes reachable from `node`), excluding `node`.
+pub fn dag_descendants<G: GraphView>(graph: &G, node: NodeId) -> Result<Vec<NodeId>> {
+    if !graph.has_node(node) {
+        return Err(GraphError::NodeNotFound(node));
+    }
+    let mut visited = vec![false; graph.node_capacity()];
+    let mut queue = VecDeque::new();
+    visited[node.as_usize()] = true;
+    queue.push_back(node);
+    let mut descendants = Vec::new();
+
+    while let Some(u) = queue.pop_front() {
+        graph.visit_out_neighbors(u, |v, _| {
+            let vi = v.as_usize();
+            if !visited[vi] {
+                visited[vi] = true;
+                descendants.push(v);
+                queue.push_back(v);
+            }
+        });
+    }
+    Ok(descendants)
+}
+
+/// Computes the transitive reduction edge list of a DAG.
+pub fn dag_transitive_reduction<G: GraphView>(graph: &G) -> Result<Vec<(NodeId, NodeId)>> {
+    let order = topological_sort(graph)?;
+    let n = graph.node_capacity();
+    let mut reachable = vec![vec![false; n]; n];
+
+    // Traverse in reverse topological order to compute transitive reachability
+    for &u in order.iter().rev() {
+        let ui = u.as_usize();
+        graph.visit_out_neighbors(u, |v, _| {
+            let vi = v.as_usize();
+            reachable[ui][vi] = true;
+            for k in 0..n {
+                if reachable[vi][k] {
+                    reachable[ui][k] = true;
+                }
+            }
+        });
+    }
+
+    let mut reduced = Vec::new();
+    for &u in &order {
+        let mut outs = graph.out_neighbors_vec(u);
+        outs.sort_unstable();
+        outs.dedup();
+        for &v in &outs {
+            let mut indirect = false;
+            for &mid in &outs {
+                if mid != v && reachable[mid.as_usize()][v.as_usize()] {
+                    indirect = true;
+                    break;
+                }
+            }
+            if !indirect {
+                reduced.push((u, v));
+            }
+        }
+    }
+    Ok(reduced)
 }

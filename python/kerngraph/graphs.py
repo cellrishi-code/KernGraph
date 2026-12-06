@@ -24,6 +24,7 @@ def _bytes_to_numpy(raw: bytes, dtype_name: str) -> Any:
     return np.frombuffer(raw, dtype=dtype_name).copy()
 from .query import QueryBuilder
 from .utils import estimate_dict_bytes, get_process_rss_bytes
+from .views import AdjacencyView, DegreeView, EdgeView, NeighborDict, NodeView
 from .visualization import LayoutResult, compute_layout, visualize_graph
 
 
@@ -122,6 +123,83 @@ class _BaseGraphView:
 
     def __len__(self) -> int:
         return self.num_nodes
+
+    @property
+    def adj(self) -> AdjacencyView:
+        """NetworkX-style lazy adjacency view (`G.adj[u][v]`)."""
+        return AdjacencyView(self)
+
+    @property
+    def nodes(self) -> NodeView:
+        """Callable, iterable, subscriptable node view (`G.nodes()` or `G.nodes[u]`)."""
+        return NodeView(self)
+
+    @property
+    def edges(self) -> EdgeView:
+        """Callable, iterable, subscriptable edge view (`G.edges()` or `G.edges[u, v]`)."""
+        return EdgeView(self, kind="out")
+
+    @property
+    def degree(self) -> DegreeView:
+        """Degree accessor supporting both `G.degree(u)` and `G.degree()` / `G.degree[u]`."""
+        return DegreeView(self, fn_name="degree")
+
+    @property
+    def in_degree(self) -> DegreeView:
+        """In-degree accessor supporting `G.in_degree(u)` and `G.in_degree()`."""
+        return DegreeView(self, fn_name="in_degree")
+
+    @property
+    def out_degree(self) -> DegreeView:
+        """Out-degree accessor supporting `G.out_degree(u)` and `G.out_degree()`."""
+        return DegreeView(self, fn_name="out_degree")
+
+    def __getitem__(self, node: Any) -> NeighborDict:
+        if not self.has_node(node):
+            raise KeyError(node)
+        return NeighborDict(self, node)
+
+    def number_of_edges(self, u: Optional[Any] = None, v: Optional[Any] = None) -> int:
+        if u is None and v is None:
+            return self.num_edges
+        if u is None or v is None:
+            raise ValueError("Provide either both u and v or neither to number_of_edges()")
+        return 1 if self.has_edge(u, v) else 0
+
+    def has_node(self, node: Any) -> bool:  # pragma: no cover - overridden in subclasses
+        raise NotImplementedError
+
+    def has_edge(self, u: Any, v: Any) -> bool:  # pragma: no cover - overridden
+        raise NotImplementedError
+
+    def edge_weight(self, u: Any, v: Any) -> Optional[float]:  # pragma: no cover
+        raise NotImplementedError
+
+    def neighbors(self, node: Any) -> List[Any]:  # pragma: no cover
+        raise NotImplementedError
+
+    def get_edge_data(
+        self, u: Any, v: Any, default: Any = None
+    ) -> Any:
+        if not self.has_edge(u, v):
+            return default
+        w = self.edge_weight(u, v)
+        return self._build_edge_attr_dict(u, v, 1.0 if w is None else w)
+
+    def _get_node_attr_dict(self, node: Any) -> Dict[str, Any]:
+        return {}
+
+    def _build_edge_attr_dict(self, u: Any, v: Any, weight: float) -> Dict[str, Any]:
+        return {} if weight == 1.0 else {"weight": weight}
+
+    def _raw_nodes(self) -> List[Any]:  # pragma: no cover
+        raise NotImplementedError
+
+    def _raw_edges(self, weights: bool = False) -> List[Tuple[Any, ...]]:  # pragma: no cover
+        raise NotImplementedError
+
+    def _raw_in_edges(self, weights: bool = False) -> List[Tuple[Any, ...]]:  # pragma: no cover
+        raise NotImplementedError
 
     def memory_usage(self) -> int:
         """Returns Rust-owned allocated memory in bytes."""
@@ -224,23 +302,40 @@ class _IndexedAlgorithmsMixin(_BaseGraphView):
     def edge_weight(self, u: int, v: int) -> Optional[float]:
         return self._native.edge_weight(int(u), int(v))
 
-    def degree(self, node: int) -> int:
+    def _single_degree(self, node: int) -> int:
         return int(self._native.degree(int(node)))
 
-    def out_degree(self, node: int) -> int:
+    def _single_out_degree(self, node: int) -> int:
         return int(self._native.out_degree(int(node)))
 
-    def in_degree(self, node: int) -> int:
+    def _single_in_degree(self, node: int) -> int:
         return int(self._native.in_degree(int(node)))
 
     def neighbors(self, node: int) -> List[int]:
         return list(self._native.neighbors(int(node)))
 
-    def nodes(self) -> List[int]:
+    def predecessors(self, node: int) -> List[int]:
+        return list(self._native.predecessors(int(node)))
+
+    def successors(self, node: int) -> List[int]:
+        return list(self._native.successors(int(node)))
+
+    def _raw_nodes(self) -> List[int]:
         return list(self._native.nodes())
 
-    def edges(self, weights: bool = False) -> List[Tuple[Any, ...]]:
+    def _raw_edges(self, weights: bool = False) -> List[Tuple[Any, ...]]:
         return list(self._native.edges(weights=weights))
+
+    def _raw_in_edges(self, weights: bool = False) -> List[Tuple[Any, ...]]:
+        return list(self._native.in_edges(weights=weights))
+
+    @property
+    def in_edges(self) -> EdgeView:
+        return EdgeView(self, kind="in")
+
+    @property
+    def out_edges(self) -> EdgeView:
+        return EdgeView(self, kind="out")
 
     def bfs(self, source: int) -> Dict[str, Any]:
         return dict(self._native.bfs(int(source)))
@@ -447,6 +542,195 @@ class _IndexedAlgorithmsMixin(_BaseGraphView):
     def articulation_points(self) -> List[int]:
         return list(self._native.articulation_points())
 
+    def to_edgelist(self, path: Union[str, Path], weights: bool = True) -> None:
+        self._native.export_edgelist(str(path), weights=weights)
+
+    def to_graphml(self, path: Union[str, Path]) -> None:
+        self._native.export_graphml(str(path), labels=None)
+
+    def common_neighbors(self, u: int, v: int) -> List[int]:
+        return list(self._native.common_neighbors(int(u), int(v)))
+
+    def jaccard_coefficient(
+        self, ebunch: Optional[Iterable[Tuple[int, int]]] = None
+    ) -> List[Tuple[int, int, float]]:
+        pairs = None if ebunch is None else [(int(u), int(v)) for (u, v) in ebunch]
+        return list(self._native.jaccard_coefficient(pairs=pairs))
+
+    def adamic_adar_index(
+        self, ebunch: Optional[Iterable[Tuple[int, int]]] = None
+    ) -> List[Tuple[int, int, float]]:
+        pairs = None if ebunch is None else [(int(u), int(v)) for (u, v) in ebunch]
+        return list(self._native.adamic_adar_index(pairs=pairs))
+
+    def resource_allocation_index(
+        self, ebunch: Optional[Iterable[Tuple[int, int]]] = None
+    ) -> List[Tuple[int, int, float]]:
+        pairs = None if ebunch is None else [(int(u), int(v)) for (u, v) in ebunch]
+        return list(self._native.resource_allocation_index(pairs=pairs))
+
+    def preferential_attachment(
+        self, ebunch: Optional[Iterable[Tuple[int, int]]] = None
+    ) -> List[Tuple[int, int, int]]:
+        pairs = None if ebunch is None else [(int(u), int(v)) for (u, v) in ebunch]
+        return list(self._native.preferential_attachment(pairs=pairs))
+
+    def hits(
+        self,
+        max_iter: int = 100,
+        tol: float = 1e-8,
+        normalized: bool = True,
+        as_numpy: bool = False,
+    ) -> Dict[str, Any]:
+        res = dict(
+            self._native.hits(
+                max_iter=max_iter, tol=tol, normalized=normalized, raw_bytes=as_numpy
+            )
+        )
+        if as_numpy:
+            res["hubs"] = _bytes_to_numpy(res.pop("hubs_bytes"), "float64")
+            res["authorities"] = _bytes_to_numpy(res.pop("authorities_bytes"), "float64")
+        return res
+
+    def eigenvector_centrality(
+        self,
+        max_iter: int = 100,
+        tol: float = 1e-6,
+        weighted: bool = False,
+        as_numpy: bool = False,
+    ) -> Any:
+        out = self._native.eigenvector_centrality(
+            max_iter=max_iter, tol=tol, weighted=weighted, raw_bytes=as_numpy
+        )
+        return _bytes_to_numpy(out, "float64") if as_numpy else list(out)
+
+    def katz_centrality(
+        self,
+        alpha: float = 0.1,
+        beta: float = 1.0,
+        max_iter: int = 1000,
+        tol: float = 1e-6,
+        weighted: bool = False,
+        normalized: bool = True,
+        as_numpy: bool = False,
+    ) -> Any:
+        out = self._native.katz_centrality(
+            alpha=alpha,
+            beta=beta,
+            max_iter=max_iter,
+            tol=tol,
+            weighted=weighted,
+            normalized=normalized,
+            raw_bytes=as_numpy,
+        )
+        return _bytes_to_numpy(out, "float64") if as_numpy else list(out)
+
+    def harmonic_centrality(
+        self, parallel: bool = False, workers: Optional[int] = None, as_numpy: bool = False
+    ) -> Any:
+        out = self._native.harmonic_centrality(
+            parallel=parallel, workers=workers, raw_bytes=as_numpy
+        )
+        return _bytes_to_numpy(out, "float64") if as_numpy else list(out)
+
+    def edge_betweenness_centrality(
+        self,
+        normalized: bool = True,
+        weighted: bool = False,
+        parallel: bool = False,
+        workers: Optional[int] = None,
+    ) -> List[Tuple[int, int, float]]:
+        return list(
+            self._native.edge_betweenness_centrality(
+                normalized=normalized, weighted=weighted, parallel=parallel, workers=workers
+            )
+        )
+
+    def has_path(self, source: int, target: int) -> bool:
+        return bool(self._native.has_path(int(source), int(target)))
+
+    def single_source_shortest_path_length(
+        self, source: int, cutoff: Optional[int] = None
+    ) -> Dict[int, int]:
+        return dict(
+            self._native.single_source_shortest_path_length(int(source), cutoff=cutoff)
+        )
+
+    def k_shortest_paths(
+        self, source: int, target: int, k: int, weighted: bool = False
+    ) -> List[Tuple[List[int], float]]:
+        return list(
+            self._native.k_shortest_paths(int(source), int(target), int(k), weighted=weighted)
+        )
+
+    def all_simple_paths(
+        self, source: int, target: int, cutoff: Optional[int] = None
+    ) -> List[List[int]]:
+        return list(
+            self._native.all_simple_paths(int(source), int(target), cutoff=cutoff)
+        )
+
+    def minimum_cut(self, source: int, sink: int) -> Tuple[float, Tuple[List[int], List[int]]]:
+        val, reach, non_reach = self._native.minimum_cut(int(source), int(sink))
+        return float(val), (list(reach), list(non_reach))
+
+    def bipartite_maximum_matching(
+        self, top_nodes: Optional[Sequence[int]] = None
+    ) -> List[Tuple[int, int]]:
+        tops = None if top_nodes is None else [int(x) for x in top_nodes]
+        return list(self._native.bipartite_maximum_matching(top_nodes=tops))
+
+    def dag_ancestors(self, node: int) -> List[int]:
+        return list(self._native.dag_ancestors(int(node)))
+
+    def dag_descendants(self, node: int) -> List[int]:
+        return list(self._native.dag_descendants(int(node)))
+
+    def dag_transitive_reduction(self) -> List[Tuple[int, int]]:
+        return list(self._native.dag_transitive_reduction())
+
+    def lexicographical_topological_sort(self) -> List[int]:
+        return list(self._native.lexicographical_topological_sort())
+
+    def greedy_color(self, strategy: str = "largest_first") -> Dict[int, int]:
+        cols = self._native.greedy_color(strategy=strategy)
+        return {i: c for i, c in enumerate(cols) if c >= 0}
+
+    def condensation(self) -> Tuple[CsrGraph, List[int]]:
+        sub, map_list = self._native.condensation()
+        return CsrGraph(sub), list(map_list)
+
+    def is_tree(self) -> bool:
+        return bool(self._native.is_tree())
+
+    def is_forest(self) -> bool:
+        return bool(self._native.is_forest())
+
+    def is_eulerian(self) -> bool:
+        return bool(self._native.is_eulerian())
+
+    def has_eulerian_path(self) -> bool:
+        return bool(self._native.has_eulerian_path())
+
+    def eulerian_circuit(self, source: Optional[int] = None) -> List[Tuple[int, int]]:
+        return list(
+            self._native.eulerian_circuit(None if source is None else int(source))
+        )
+
+    def complement(self) -> CsrGraph:
+        return CsrGraph(self._native.complement())
+
+    def to_undirected(self) -> CsrGraph:
+        return CsrGraph(self._native.to_undirected_csr())
+
+    def to_directed(self) -> CsrGraph:
+        return CsrGraph(self._native.to_directed_csr())
+
+    def reverse(self, copy: bool = True) -> CsrGraph:
+        if not copy:
+            raise TypeError("In-place reverse is not supported on immutable/indexed views")
+        return CsrGraph(self._native.to_reverse_csr())
+
 
 class CsrGraph(_IndexedAlgorithmsMixin):
     """Immutable Compressed Sparse Row (CSR) graph optimized for analytics."""
@@ -478,6 +762,21 @@ class CsrGraph(_IndexedAlgorithmsMixin):
     ) -> CsrGraph:
         return cls(NativeCsrGraph.from_edges(num_nodes, directed, edges, weights=weights))
 
+    @classmethod
+    def from_csr_arrays(
+        cls,
+        num_nodes: int,
+        offsets: Any,
+        destinations: Any,
+        directed: bool = False,
+        weights: Any = None,
+    ) -> CsrGraph:
+        return cls(
+            NativeCsrGraph.from_csr_arrays(
+                num_nodes, directed, offsets, destinations, weights=weights
+            )
+        )
+
     def _decode_id(self, nid: int) -> Any:
         if self._id_to_label is not None and 0 <= nid < len(self._id_to_label):
             return self._id_to_label[nid]
@@ -500,7 +799,9 @@ class CsrGraph(_IndexedAlgorithmsMixin):
         ws = None if ws_raw is None else np.asarray(ws_raw, dtype=np.float64)
         return offsets, dests, ws
 
-    def reverse(self) -> CsrGraph:
+    def reverse(self, copy: bool = True) -> CsrGraph:
+        if not copy:
+            raise TypeError("In-place reverse is not supported on immutable CsrGraph")
         return CsrGraph._from_native(
             self._native.reverse_csr(), self._id_to_label, self._label_to_id
         )
@@ -562,6 +863,31 @@ class IndexedGraph(_IndexedAlgorithmsMixin):
 
     def add_edges_from(self, edges: Any, weights: Any = None) -> int:
         return int(self._native.add_edges_from(edges, weights=weights))
+
+    def add_edges_from_arrays(
+        self, srcs: Any, dsts: Any, weights: Any = None
+    ) -> int:
+        return int(self._native.add_edges_from_arrays(srcs, dsts, weights=weights))
+
+    def clear(self) -> None:
+        self._native.clear()
+
+    def clear_edges(self) -> None:
+        active = self._raw_nodes()
+        directed = self.directed
+        self._native.clear()
+        for n in active:
+            self._native.ensure_node(int(n))
+        _ = directed
+
+    def copy(self) -> IndexedGraph:
+        g = IndexedGraph(num_nodes=0, directed=self.directed)
+        for n in self._raw_nodes():
+            g._native.ensure_node(int(n))
+        edges = self._native.edges(weights=True)
+        if edges:
+            g.add_edges_from(edges)
+        return g
 
     def remove_edge(self, u: int, v: int) -> None:
         self._native.remove_edge(int(u), int(v))
@@ -760,13 +1086,28 @@ class _LabelledGraph(_BaseGraphView):
             return None
         return self._native.edge_weight(uid, vid)
 
-    def degree(self, node: Any) -> int:
+    def _get_node_attr_dict(self, node: Any) -> Dict[str, Any]:
+        uid = self._encode_existing_id(node)
+        return self._node_attrs.setdefault(uid, {})
+
+    def _build_edge_attr_dict(self, u: Any, v: Any, weight: float) -> Dict[str, Any]:
+        uid = self._encode_existing_id(u)
+        vid = self._encode_existing_id(v)
+        key = (uid, vid) if self.directed or uid <= vid else (vid, uid)
+        d = dict(self._edge_attrs.get(key, {}))
+        if weight != 1.0 or (not d and self._native.edge_weight(uid, vid) is not None and weight != 1.0):
+            d.setdefault("weight", weight)
+        elif weight == 1.0 and "weight" not in d and (uid, vid) in self._edge_attrs:
+            pass
+        return d
+
+    def _single_degree(self, node: Any) -> int:
         return int(self._native.degree(self._encode_existing_id(node)))
 
-    def out_degree(self, node: Any) -> int:
+    def _single_out_degree(self, node: Any) -> int:
         return int(self._native.out_degree(self._encode_existing_id(node)))
 
-    def in_degree(self, node: Any) -> int:
+    def _single_in_degree(self, node: Any) -> int:
         return int(self._native.in_degree(self._encode_existing_id(node)))
 
     def neighbors(self, node: Any) -> List[Any]:
@@ -775,14 +1116,158 @@ class _LabelledGraph(_BaseGraphView):
             for nid in self._native.neighbors(self._encode_existing_id(node))
         ]
 
-    def nodes(self) -> List[Any]:
+    def predecessors(self, node: Any) -> List[Any]:
+        return [
+            self._id_to_label[nid]
+            for nid in self._native.predecessors(self._encode_existing_id(node))
+        ]
+
+    def successors(self, node: Any) -> List[Any]:
+        return self.neighbors(node)
+
+    def _raw_nodes(self) -> List[Any]:
         return [self._id_to_label[nid] for nid in self._native.nodes()]
 
-    def edges(self, weights: bool = False) -> List[Tuple[Any, ...]]:
+    def _raw_edges(self, weights: bool = False) -> List[Tuple[Any, ...]]:
         raw = self._native.edges(weights=weights)
         if weights:
             return [(self._id_to_label[u], self._id_to_label[v], w) for (u, v, w) in raw]
         return [(self._id_to_label[u], self._id_to_label[v]) for (u, v) in raw]
+
+    def _raw_in_edges(self, weights: bool = False) -> List[Tuple[Any, ...]]:
+        raw = self._native.in_edges(weights=weights)
+        if weights:
+            return [(self._id_to_label[u], self._id_to_label[v], w) for (u, v, w) in raw]
+        return [(self._id_to_label[u], self._id_to_label[v]) for (u, v) in raw]
+
+    @property
+    def in_edges(self) -> EdgeView:
+        return EdgeView(self, kind="in")
+
+    @property
+    def out_edges(self) -> EdgeView:
+        return EdgeView(self, kind="out")
+
+    def clear(self) -> None:
+        self._native.clear()
+        self._label_to_id.clear()
+        self._id_to_label.clear()
+        self._free_ids.clear()
+        self._node_attrs.clear()
+        self._edge_attrs.clear()
+
+    def clear_edges(self) -> None:
+        active_labels = self._raw_nodes()
+        old_node_attrs = {lbl: dict(self.node_attrs(lbl)) for lbl in active_labels if self.node_attrs(lbl)}
+        self.clear()
+        for lbl in active_labels:
+            self.add_node(lbl, **old_node_attrs.get(lbl, {}))
+
+    def copy(self) -> _LabelledGraph:
+        cls = DiGraph if self.directed else Graph
+        g = cls()
+        for lbl in self._raw_nodes():
+            g.add_node(lbl, **self.node_attrs(lbl))
+        edges_payload = []
+        for u, v, data in self.edges(data=True):
+            if data:
+                edges_payload.append((u, v, data))
+            else:
+                edges_payload.append((u, v))
+        if edges_payload:
+            g.add_edges_from(edges_payload)
+        return g
+
+    def reverse(self, copy: bool = True) -> DiGraph:
+        if not self.directed:
+            raise TypeError("reverse() is only defined for directed graphs (DiGraph)")
+        g = DiGraph()
+        for lbl in self._raw_nodes():
+            g.add_node(lbl, **self.node_attrs(lbl))
+        rev_edges = []
+        for u, v, data in self.edges(data=True):
+            if data:
+                rev_edges.append((v, u, data))
+            else:
+                rev_edges.append((v, u))
+        if rev_edges:
+            g.add_edges_from(rev_edges)
+        if not copy:
+            self._native = g._native
+            self._label_to_id = g._label_to_id
+            self._id_to_label = g._id_to_label
+            self._free_ids = g._free_ids
+            self._node_attrs = g._node_attrs
+            self._edge_attrs = g._edge_attrs
+            return self  # type: ignore[return-value]
+        return g
+
+    def to_undirected(self) -> Graph:
+        g = Graph()
+        for lbl in self._raw_nodes():
+            g.add_node(lbl, **self.node_attrs(lbl))
+        edges_payload = [
+            (u, v, data) if data else (u, v) for u, v, data in self.edges(data=True)
+        ]
+        if edges_payload:
+            g.add_edges_from(edges_payload)
+        return g
+
+    def to_directed(self) -> DiGraph:
+        g = DiGraph()
+        for lbl in self._raw_nodes():
+            g.add_node(lbl, **self.node_attrs(lbl))
+        edges_payload = []
+        for u, v, data in self.edges(data=True):
+            edges_payload.append((u, v, dict(data)) if data else (u, v))
+            if not self.directed and u != v:
+                edges_payload.append((v, u, dict(data)) if data else (v, u))
+        if edges_payload:
+            g.add_edges_from(edges_payload)
+        return g
+
+    def to_indexed(self) -> Tuple[IndexedGraph, List[Any]]:
+        """Exports a compact integer-indexed ``IndexedGraph`` plus slot-to-label list."""
+        labels = self._raw_nodes()
+        idx_map = {lbl: i for i, lbl in enumerate(labels)}
+        ig = IndexedGraph(num_nodes=len(labels), directed=self.directed)
+        raw = self._native.edges(weights=True)
+        mapped = [
+            (idx_map[self._id_to_label[u]], idx_map[self._id_to_label[v]], w)
+            for (u, v, w) in raw
+        ]
+        if mapped:
+            ig.add_edges_from(mapped)
+        return ig, labels
+
+    def relabel_nodes(
+        self, mapping: Dict[Any, Any], copy: bool = True
+    ) -> _LabelledGraph:
+        target = self.copy() if copy else self
+        old_nodes = target._raw_nodes()
+        old_node_attrs = {lbl: dict(target.node_attrs(lbl)) for lbl in old_nodes}
+        old_edges = list(target.edges(data=True))
+        target.clear()
+        for lbl in old_nodes:
+            new_lbl = mapping.get(lbl, lbl)
+            target.add_node(new_lbl, **old_node_attrs.get(lbl, {}))
+        new_edges = []
+        for u, v, data in old_edges:
+            nu = mapping.get(u, u)
+            nv = mapping.get(v, v)
+            new_edges.append((nu, nv, data) if data else (nu, nv))
+        if new_edges:
+            target.add_edges_from(new_edges)
+        return target
+
+    def _map_scores(self, scores: Sequence[Any]) -> Dict[Any, Any]:
+        if not self._free_ids and len(scores) == len(self._id_to_label):
+            return dict(zip(self._id_to_label, scores))
+        return {
+            self._id_to_label[i]: s
+            for i, s in enumerate(scores)
+            if i < len(self._id_to_label) and self._id_to_label[i] is not None
+        }
 
     def compact(self) -> Dict[str, int]:
         return dict(self._native.compact())
@@ -922,22 +1407,14 @@ class _LabelledGraph(_BaseGraphView):
         }
 
     def degree_centrality(self) -> Dict[Any, float]:
-        scores = self._native.degree_centrality()
-        return {
-            self._id_to_label[i]: s
-            for i, s in enumerate(scores)
-            if i < len(self._id_to_label) and self._id_to_label[i] is not None
-        }
+        return self._map_scores(self._native.degree_centrality())
 
     def closeness_centrality(
         self, parallel: bool = False, workers: Optional[int] = None
     ) -> Dict[Any, float]:
-        scores = self._native.closeness_centrality(parallel=parallel, workers=workers)
-        return {
-            self._id_to_label[i]: s
-            for i, s in enumerate(scores)
-            if i < len(self._id_to_label) and self._id_to_label[i] is not None
-        }
+        return self._map_scores(
+            self._native.closeness_centrality(parallel=parallel, workers=workers)
+        )
 
     def betweenness_centrality(
         self,
@@ -946,17 +1423,14 @@ class _LabelledGraph(_BaseGraphView):
         parallel: bool = False,
         workers: Optional[int] = None,
     ) -> Dict[Any, float]:
-        scores = self._native.betweenness_centrality(
-            normalized=normalized,
-            weighted=weighted,
-            parallel=parallel,
-            workers=workers,
+        return self._map_scores(
+            self._native.betweenness_centrality(
+                normalized=normalized,
+                weighted=weighted,
+                parallel=parallel,
+                workers=workers,
+            )
         )
-        return {
-            self._id_to_label[i]: s
-            for i, s in enumerate(scores)
-            if i < len(self._id_to_label) and self._id_to_label[i] is not None
-        }
 
     def minimum_spanning_tree(self, algorithm: str = "kruskal") -> Dict[str, Any]:
         raw = self._native.minimum_spanning_tree(algorithm=algorithm)
@@ -1101,6 +1575,254 @@ class _LabelledGraph(_BaseGraphView):
 
     def articulation_points(self) -> List[Any]:
         return [self._id_to_label[i] for i in self._native.articulation_points()]
+
+    def to_edgelist(self, path: Union[str, Path], weights: bool = True) -> None:
+        p = Path(path)
+        with p.open("w", encoding="utf-8") as fh:
+            for u, v, w in self._raw_edges(weights=True):
+                if weights:
+                    fh.write(f"{u} {v} {w}\n")
+                else:
+                    fh.write(f"{u} {v}\n")
+
+    def to_graphml(self, path: Union[str, Path]) -> None:
+        labels = [str(x) if x is not None else "" for x in self._id_to_label]
+        self._native.export_graphml(str(path), labels=labels)
+
+    def common_neighbors(self, u: Any, v: Any) -> List[Any]:
+        return [
+            self._id_to_label[i]
+            for i in self._native.common_neighbors(
+                self._encode_existing_id(u), self._encode_existing_id(v)
+            )
+        ]
+
+    def _encode_pairs(
+        self, ebunch: Optional[Iterable[Tuple[Any, Any]]]
+    ) -> Optional[List[Tuple[int, int]]]:
+        if ebunch is None:
+            return None
+        return [
+            (self._encode_existing_id(u), self._encode_existing_id(v))
+            for (u, v) in ebunch
+        ]
+
+    def jaccard_coefficient(
+        self, ebunch: Optional[Iterable[Tuple[Any, Any]]] = None
+    ) -> List[Tuple[Any, Any, float]]:
+        res = self._native.jaccard_coefficient(pairs=self._encode_pairs(ebunch))
+        return [(self._id_to_label[u], self._id_to_label[v], s) for (u, v, s) in res]
+
+    def adamic_adar_index(
+        self, ebunch: Optional[Iterable[Tuple[Any, Any]]] = None
+    ) -> List[Tuple[Any, Any, float]]:
+        res = self._native.adamic_adar_index(pairs=self._encode_pairs(ebunch))
+        return [(self._id_to_label[u], self._id_to_label[v], s) for (u, v, s) in res]
+
+    def resource_allocation_index(
+        self, ebunch: Optional[Iterable[Tuple[Any, Any]]] = None
+    ) -> List[Tuple[Any, Any, float]]:
+        res = self._native.resource_allocation_index(pairs=self._encode_pairs(ebunch))
+        return [(self._id_to_label[u], self._id_to_label[v], s) for (u, v, s) in res]
+
+    def preferential_attachment(
+        self, ebunch: Optional[Iterable[Tuple[Any, Any]]] = None
+    ) -> List[Tuple[Any, Any, int]]:
+        res = self._native.preferential_attachment(pairs=self._encode_pairs(ebunch))
+        return [(self._id_to_label[u], self._id_to_label[v], s) for (u, v, s) in res]
+
+    def hits(
+        self, max_iter: int = 100, tol: float = 1e-8, normalized: bool = True
+    ) -> Tuple[Dict[Any, float], Dict[Any, float]]:
+        raw = self._native.hits(max_iter=max_iter, tol=tol, normalized=normalized)
+        return self._map_scores(raw["hubs"]), self._map_scores(raw["authorities"])
+
+    def eigenvector_centrality(
+        self, max_iter: int = 100, tol: float = 1e-6, weighted: bool = False
+    ) -> Dict[Any, float]:
+        return self._map_scores(
+            self._native.eigenvector_centrality(
+                max_iter=max_iter, tol=tol, weighted=weighted
+            )
+        )
+
+    def katz_centrality(
+        self,
+        alpha: float = 0.1,
+        beta: float = 1.0,
+        max_iter: int = 1000,
+        tol: float = 1e-6,
+        weighted: bool = False,
+        normalized: bool = True,
+    ) -> Dict[Any, float]:
+        return self._map_scores(
+            self._native.katz_centrality(
+                alpha=alpha,
+                beta=beta,
+                max_iter=max_iter,
+                tol=tol,
+                weighted=weighted,
+                normalized=normalized,
+            )
+        )
+
+    def harmonic_centrality(
+        self, parallel: bool = False, workers: Optional[int] = None
+    ) -> Dict[Any, float]:
+        return self._map_scores(
+            self._native.harmonic_centrality(parallel=parallel, workers=workers)
+        )
+
+    def edge_betweenness_centrality(
+        self,
+        normalized: bool = True,
+        weighted: bool = False,
+        parallel: bool = False,
+        workers: Optional[int] = None,
+    ) -> Dict[Tuple[Any, Any], float]:
+        raw = self._native.edge_betweenness_centrality(
+            normalized=normalized, weighted=weighted, parallel=parallel, workers=workers
+        )
+        return {(self._id_to_label[u], self._id_to_label[v]): s for (u, v, s) in raw}
+
+    def has_path(self, source: Any, target: Any) -> bool:
+        return bool(
+            self._native.has_path(
+                self._encode_existing_id(source), self._encode_existing_id(target)
+            )
+        )
+
+    def single_source_shortest_path_length(
+        self, source: Any, cutoff: Optional[int] = None
+    ) -> Dict[Any, int]:
+        raw = self._native.single_source_shortest_path_length(
+            self._encode_existing_id(source), cutoff=cutoff
+        )
+        return {self._id_to_label[nid]: d for (nid, d) in raw}
+
+    def k_shortest_paths(
+        self, source: Any, target: Any, k: int, weighted: bool = False
+    ) -> List[Tuple[List[Any], float]]:
+        raw = self._native.k_shortest_paths(
+            self._encode_existing_id(source),
+            self._encode_existing_id(target),
+            int(k),
+            weighted=weighted,
+        )
+        return [([self._id_to_label[nid] for nid in path], cost) for (path, cost) in raw]
+
+    def all_simple_paths(
+        self, source: Any, target: Any, cutoff: Optional[int] = None
+    ) -> List[List[Any]]:
+        raw = self._native.all_simple_paths(
+            self._encode_existing_id(source),
+            self._encode_existing_id(target),
+            cutoff=cutoff,
+        )
+        return [[self._id_to_label[nid] for nid in path] for path in raw]
+
+    def minimum_cut(self, source: Any, sink: Any) -> Tuple[float, Tuple[set, set]]:
+        val, reach, non_reach = self._native.minimum_cut(
+            self._encode_existing_id(source), self._encode_existing_id(sink)
+        )
+        return float(val), (
+            {self._id_to_label[i] for i in reach},
+            {self._id_to_label[i] for i in non_reach},
+        )
+
+    def bipartite_maximum_matching(
+        self, top_nodes: Optional[Iterable[Any]] = None
+    ) -> Dict[Any, Any]:
+        tops = None if top_nodes is None else [self._encode_existing_id(n) for n in top_nodes]
+        pairs = self._native.bipartite_maximum_matching(top_nodes=tops)
+        matching: Dict[Any, Any] = {}
+        for u, v in pairs:
+            lu = self._id_to_label[u]
+            lv = self._id_to_label[v]
+            matching[lu] = lv
+            matching[lv] = lu
+        return matching
+
+    def dag_ancestors(self, node: Any) -> set:
+        return {
+            self._id_to_label[i]
+            for i in self._native.dag_ancestors(self._encode_existing_id(node))
+        }
+
+    def dag_descendants(self, node: Any) -> set:
+        return {
+            self._id_to_label[i]
+            for i in self._native.dag_descendants(self._encode_existing_id(node))
+        }
+
+    def dag_transitive_reduction(self) -> DiGraph:
+        edges = self._native.dag_transitive_reduction()
+        g = DiGraph()
+        for lbl in self._raw_nodes():
+            g.add_node(lbl)
+        if edges:
+            g.add_edges_from([(self._id_to_label[u], self._id_to_label[v]) for (u, v) in edges])
+        return g
+
+    def lexicographical_topological_sort(self) -> List[Any]:
+        return [
+            self._id_to_label[i] for i in self._native.lexicographical_topological_sort()
+        ]
+
+    def greedy_color(self, strategy: str = "largest_first") -> Dict[Any, int]:
+        cols = self._native.greedy_color(strategy=strategy)
+        return {
+            self._id_to_label[i]: c
+            for i, c in enumerate(cols)
+            if c >= 0 and i < len(self._id_to_label) and self._id_to_label[i] is not None
+        }
+
+    def condensation(self) -> DiGraph:
+        cond_csr, node_to_scc = self._native.condensation()
+        g = DiGraph()
+        for cid in range(cond_csr.num_nodes):
+            g.add_node(cid)
+        edges = cond_csr.edges(weights=False)
+        if edges:
+            g.add_edges_from(edges)
+        mapping = {
+            self._id_to_label[i]: cid
+            for i, cid in enumerate(node_to_scc)
+            if cid >= 0 and i < len(self._id_to_label) and self._id_to_label[i] is not None
+        }
+        g._condensation_mapping = mapping  # type: ignore[attr-defined]
+        return g
+
+    def is_tree(self) -> bool:
+        return bool(self._native.is_tree())
+
+    def is_forest(self) -> bool:
+        return bool(self._native.is_forest())
+
+    def is_eulerian(self) -> bool:
+        return bool(self._native.is_eulerian())
+
+    def has_eulerian_path(self) -> bool:
+        return bool(self._native.has_eulerian_path())
+
+    def eulerian_circuit(self, source: Optional[Any] = None) -> List[Tuple[Any, Any]]:
+        sid = None if source is None else self._encode_existing_id(source)
+        return [
+            (self._id_to_label[u], self._id_to_label[v])
+            for (u, v) in self._native.eulerian_circuit(sid)
+        ]
+
+    def complement(self) -> _LabelledGraph:
+        comp_csr = self._native.complement()
+        dense_labels = self._raw_nodes()
+        cls = DiGraph if self.directed else Graph
+        g = cls()
+        for lbl in dense_labels:
+            g.add_node(lbl)
+        edges = comp_csr.edges(weights=False)
+        if edges:
+            g.add_edges_from([(dense_labels[u], dense_labels[v]) for (u, v) in edges])
+        return g
 
     def save(self, path: Union[str, Path], label_policy: str = "strict") -> None:
         blob = _serialize_labels_blob(self._id_to_label, label_policy)
