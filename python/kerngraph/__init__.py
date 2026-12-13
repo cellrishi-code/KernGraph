@@ -115,7 +115,7 @@ from .interop import (
 from .types import GraphProtocol
 from .utils import show_versions
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 __all__ = [
     "show_versions",
