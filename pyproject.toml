@@ -9,7 +9,7 @@ description = "The Python Graph Engine, Powered by Rust."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
-authors = [{ name = "Rishi Verma" }]
+authors = [{ name = "Rishi Gupta" }]
 keywords = [
     "graph",
     "network",
