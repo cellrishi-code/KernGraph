@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.1
+
+### Packaging & Release Metadata
+- Bumped the Python package and Rust workspace versions to 0.3.1.
+- Corrected the published package author metadata to Rishi Gupta.
+- This patch release contains packaging and metadata updates; it does not introduce new runtime API changes.
+
 ## 0.3.0
 
 ### Python API & NetworkX Compatibility
