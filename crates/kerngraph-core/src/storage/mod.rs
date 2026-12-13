@@ -1,4 +1,5 @@
 pub mod csr;
+pub mod multigraph;
 pub mod mutable;
 
 use std::fmt;
@@ -7,6 +8,7 @@ use crate::attributes::TypedPropertyStore;
 use crate::node::NodeId;
 
 pub use csr::CsrGraph;
+pub use multigraph::{MultiEdgeEntry, MutableMultiGraph};
 pub use mutable::MutableGraph;
 
 /// Detailed breakdown of Rust-owned memory allocations for a graph.

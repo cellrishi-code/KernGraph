@@ -17,8 +17,8 @@ pub use edge::{Edge, WeightedEdge};
 pub use error::{GraphError, Result};
 pub use node::{EdgeId, NodeId};
 pub use storage::{
-    CompactionStats, CsrGraph, GraphView, MemoryReport, MutableGraph, PartitionMetadata,
-    ReverseIndex,
+    CompactionStats, CsrGraph, GraphView, MemoryReport, MultiEdgeEntry, MutableGraph,
+    MutableMultiGraph, PartitionMetadata, ReverseIndex,
 };
 pub use workspace::{
     CentralityWorkspace, CompactBitset, ComponentWorkspace, ShortestPathWorkspace,

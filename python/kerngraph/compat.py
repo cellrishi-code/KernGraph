@@ -18,14 +18,19 @@ def _require_networkx() -> Any:
 
 
 def from_networkx(nx_graph: Any) -> Any:
-    """Converts a NetworkX ``Graph`` or ``DiGraph`` into a KernGraph ``Graph`` or ``DiGraph``."""
+    """Converts a NetworkX ``Graph``, ``DiGraph``, ``MultiGraph``, or ``MultiDiGraph`` into KernGraph."""
     _require_networkx()
-    from .graphs import DiGraph, Graph
+    from .graphs import DiGraph, Graph, MultiDiGraph, MultiGraph
 
     if nx_graph.is_multigraph():
-        raise TypeError("MultiGraph / MultiDiGraph conversion is not supported yet")
+        kg_mg = MultiDiGraph(**dict(nx_graph.graph)) if nx_graph.is_directed() else MultiGraph(**dict(nx_graph.graph))
+        for node, attrs in nx_graph.nodes(data=True):
+            kg_mg.add_node(node, **attrs)
+        for u, v, k, data in nx_graph.edges(keys=True, data=True):
+            kg_mg.add_edge(u, v, key=k, **data)
+        return kg_mg
 
-    kg_graph = DiGraph() if nx_graph.is_directed() else Graph()
+    kg_graph = DiGraph(**dict(nx_graph.graph)) if nx_graph.is_directed() else Graph(**dict(nx_graph.graph))
     for node, attrs in nx_graph.nodes(data=True):
         kg_graph.add_node(node, **attrs)
 
@@ -46,9 +51,23 @@ def from_networkx(nx_graph: Any) -> Any:
 
 
 def to_networkx(kg_graph: Any) -> Any:
-    """Converts a KernGraph graph into a NetworkX ``Graph`` or ``DiGraph``."""
+    """Converts a KernGraph graph into a NetworkX ``Graph``, ``DiGraph``, ``MultiGraph``, or ``MultiDiGraph``."""
     nx = _require_networkx()
+    is_multi = bool(getattr(kg_graph, "is_multigraph", lambda: False)())
+    if is_multi:
+        nx_mg = nx.MultiDiGraph() if kg_graph.directed else nx.MultiGraph()
+        if hasattr(kg_graph, "graph") and isinstance(kg_graph.graph, dict):
+            nx_mg.graph.update(kg_graph.graph)
+        for node in kg_graph.nodes():
+            attrs = kg_graph.node_attrs(node) if hasattr(kg_graph, "node_attrs") else {}
+            nx_mg.add_node(node, **attrs)
+        for u, v, k, data in kg_graph.edges(keys=True, data=True):
+            nx_mg.add_edge(u, v, key=k, **data)
+        return nx_mg
+
     nx_graph = nx.DiGraph() if kg_graph.directed else nx.Graph()
+    if hasattr(kg_graph, "graph") and isinstance(kg_graph.graph, dict):
+        nx_graph.graph.update(kg_graph.graph)
 
     for node in kg_graph.nodes():
         attrs = (

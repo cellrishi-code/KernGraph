@@ -5,15 +5,14 @@ use crate::error::{GraphError, Result};
 use crate::node::NodeId;
 use crate::storage::GraphView;
 
-/// Result of a minimum spanning tree (or forest) computation.
+/// Result of a minimum/maximum spanning tree (or forest) computation.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MstResult {
     pub edges: Vec<(NodeId, NodeId, f64)>,
     pub total_weight: f64,
 }
 
-/// Computes a Minimum Spanning Forest on an undirected graph using Kruskal's algorithm.
-pub fn kruskal_mst<G: GraphView>(graph: &G) -> Result<MstResult> {
+fn kruskal_ordered<G: GraphView>(graph: &G, descending: bool) -> Result<MstResult> {
     if graph.is_directed() {
         return Err(GraphError::RequiresUndirected);
     }
@@ -31,7 +30,11 @@ pub fn kruskal_mst<G: GraphView>(graph: &G) -> Result<MstResult> {
         });
     }
 
-    edges.sort_by(|a, b| a.2.total_cmp(&b.2).then_with(|| (a.0, a.1).cmp(&(b.0, b.1))));
+    if descending {
+        edges.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| (a.0, a.1).cmp(&(b.0, b.1))));
+    } else {
+        edges.sort_by(|a, b| a.2.total_cmp(&b.2).then_with(|| (a.0, a.1).cmp(&(b.0, b.1))));
+    }
 
     let mut parent: Vec<u32> = (0..n as u32).collect();
     let mut rank: Vec<u8> = vec![0; n];
@@ -67,6 +70,16 @@ pub fn kruskal_mst<G: GraphView>(graph: &G) -> Result<MstResult> {
         edges: mst_edges,
         total_weight,
     })
+}
+
+/// Computes a Minimum Spanning Forest on an undirected graph using Kruskal's algorithm.
+pub fn kruskal_mst<G: GraphView>(graph: &G) -> Result<MstResult> {
+    kruskal_ordered(graph, false)
+}
+
+/// Computes a Maximum Spanning Forest on an undirected graph using Kruskal's algorithm.
+pub fn maximum_spanning_tree<G: GraphView>(graph: &G) -> Result<MstResult> {
+    kruskal_ordered(graph, true)
 }
 
 #[derive(Copy, Clone, Debug)]

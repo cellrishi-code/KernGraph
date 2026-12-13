@@ -9,8 +9,9 @@ from ._kerngraph import (
     import_edgelist_labelled_native,
     import_edgelist_native,
     import_graphml_native,
+    import_pajek_native,
 )
-from .graphs import CsrGraph, DiGraph, Graph, IndexedGraph
+from .graphs import CsrGraph, DiGraph, Graph, IndexedGraph, MultiDiGraph, MultiGraph
 
 
 def _from_labelled_native(
@@ -489,3 +490,449 @@ def to_scipy_sparse_array(
                 vals.append(val)
     cls = sp.csr_array if hasattr(sp, "csr_array") else sp.csr_matrix
     return cls((vals, (rows, cols)), shape=(n, n), dtype=np.float64)
+
+
+def adjacency_matrix(
+    G: Any, nodelist: Optional[Sequence[Any]] = None, weight: Optional[str] = "weight"
+) -> Any:
+    """Returns the SciPy sparse adjacency matrix of ``G``."""
+    return to_scipy_sparse_array(G, nodelist=nodelist, weight=weight)
+
+
+def laplacian_matrix(
+    G: Any, nodelist: Optional[Sequence[Any]] = None, weight: Optional[str] = "weight"
+) -> Any:
+    """Returns the SciPy sparse Laplacian matrix of ``G``."""
+    import scipy.sparse as sp  # type: ignore
+
+    A = adjacency_matrix(G, nodelist=nodelist, weight=weight)
+    return sp.csgraph.laplacian(A, normed=False)
+
+
+def normalized_laplacian_matrix(
+    G: Any, nodelist: Optional[Sequence[Any]] = None, weight: Optional[str] = "weight"
+) -> Any:
+    """Returns the SciPy sparse symmetric normalized Laplacian matrix of ``G``."""
+    import scipy.sparse as sp  # type: ignore
+
+    A = adjacency_matrix(G, nodelist=nodelist, weight=weight)
+    return sp.csgraph.laplacian(A, normed=True)
+
+
+def algebraic_connectivity(
+    G: Any, weight: Optional[str] = "weight", normalized: bool = False
+) -> float:
+    """Computes the algebraic connectivity (second smallest Laplacian eigenvalue) of ``G``."""
+    try:
+        import numpy as np  # type: ignore
+        import scipy.sparse.linalg as spla  # type: ignore
+    except ImportError as exc:
+        raise ImportError(
+            "numpy and scipy are required for algebraic_connectivity()"
+        ) from exc
+
+    if G.directed:
+        raise ValueError("algebraic_connectivity is only defined for undirected graphs")
+    n = G.num_nodes
+    if n < 2:
+        return 0.0
+    L = (
+        normalized_laplacian_matrix(G, weight=weight)
+        if normalized
+        else laplacian_matrix(G, weight=weight)
+    )
+    if n <= 128:
+        evals = np.linalg.eigvalsh(L.toarray())
+        evals.sort()
+        return float(max(0.0, evals[1]))
+    vals = spla.eigsh(L.astype(np.float64), k=2, which="SM", return_eigenvectors=False)
+    vals.sort()
+    return float(max(0.0, vals[1]))
+
+
+# ---------------------------------------------------------------------------
+# Phase 4: node_link_data, GEXF, GML, and Pajek I/O
+# ---------------------------------------------------------------------------
+
+
+def node_link_data(G: Any, edges: str = "links") -> Dict[str, Any]:
+    """Serializes ``G`` into a NetworkX-compatible node-link JSON dictionary."""
+    is_multi = bool(getattr(G, "is_multigraph", lambda: False)())
+    nodes_list = []
+    for n in G.nodes():
+        entry: Dict[str, Any] = {"id": n}
+        if hasattr(G, "node_attrs"):
+            entry.update(G.node_attrs(n))
+        nodes_list.append(entry)
+
+    links_list = []
+    if is_multi:
+        for u, v, k, data in G.edges(keys=True, data=True):
+            item: Dict[str, Any] = {"source": u, "target": v, "key": k}
+            item.update(data)
+            links_list.append(item)
+    else:
+        for u, v, data in G.edges(data=True):
+            item = {"source": u, "target": v}
+            item.update(data)
+            links_list.append(item)
+
+    return {
+        "directed": bool(G.directed),
+        "multigraph": is_multi,
+        "graph": dict(getattr(G, "graph", {})),
+        "nodes": nodes_list,
+        edges: links_list,
+    }
+
+
+def node_link_graph(
+    data: Dict[str, Any],
+    directed: Optional[bool] = None,
+    multigraph: Optional[bool] = None,
+) -> Union[Graph, DiGraph, MultiGraph, MultiDiGraph]:
+    """Constructs a KernGraph graph from a NetworkX-compatible node-link dictionary."""
+    is_dir = bool(data.get("directed", False)) if directed is None else directed
+    is_multi = bool(data.get("multigraph", False)) if multigraph is None else multigraph
+    if is_multi:
+        cls: Any = MultiDiGraph if is_dir else MultiGraph
+    else:
+        cls = DiGraph if is_dir else Graph
+
+    g = cls(**dict(data.get("graph", {})))
+    for n_item in data.get("nodes", []):
+        if isinstance(n_item, dict):
+            attrs = dict(n_item)
+            nid = attrs.pop("id")
+            g.add_node(nid, **attrs)
+        else:
+            g.add_node(n_item)
+
+    raw_links = data.get("links", data.get("edges", []))
+    for link in raw_links:
+        attrs = dict(link)
+        u = attrs.pop("source")
+        v = attrs.pop("target")
+        if is_multi:
+            k = attrs.pop("key", None)
+            g.add_edge(u, v, key=k, **attrs)
+        else:
+            g.add_edge(u, v, **attrs)
+    return g
+
+
+def write_gexf(G: Any, path: Union[str, Path]) -> None:
+    """Writes a graph to GEXF 1.2 XML format."""
+    from xml.sax.saxutils import escape as xml_escape
+
+    is_multi = bool(getattr(G, "is_multigraph", lambda: False)())
+    has_attrs = bool(getattr(G, "_node_attrs", None)) or bool(
+        getattr(G, "_edge_attrs", None)
+    ) or bool(getattr(G, "_multi_edge_attrs", None))
+    if not is_multi and not has_attrs and hasattr(G, "_native"):
+        labels = None
+        if hasattr(G, "_id_to_label"):
+            labels = ["" if x is None else str(x) for x in G._id_to_label]
+        G._native.export_gexf(str(path), labels=labels)
+        return
+
+    edge_type = "directed" if G.directed else "undirected"
+    node_keys: List[str] = []
+    edge_keys: List[str] = []
+    seen_nk: set = set()
+    seen_ek: set = set()
+    for _, attrs in G.nodes(data=True):
+        for k in attrs:
+            if k not in seen_nk:
+                seen_nk.add(k)
+                node_keys.append(str(k))
+    edge_iter = G.edges(keys=True, data=True) if is_multi else G.edges(data=True)
+    for item in edge_iter:
+        attrs = item[-1]
+        for k in attrs:
+            if k != "weight" and k not in seen_ek:
+                seen_ek.add(k)
+                edge_keys.append(str(k))
+
+    lines = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<gexf xmlns="http://www.gexf.net/1.2draft" version="1.2">',
+        f'  <graph mode="static" defaultedgetype="{edge_type}">',
+    ]
+    if node_keys:
+        lines.append('    <attributes class="node">')
+        for idx, k in enumerate(node_keys):
+            lines.append(f'      <attribute id="n{idx}" title="{xml_escape(k)}" type="string" />')
+        lines.append("    </attributes>")
+    if edge_keys:
+        lines.append('    <attributes class="edge">')
+        for idx, k in enumerate(edge_keys):
+            lines.append(f'      <attribute id="e{idx}" title="{xml_escape(k)}" type="string" />')
+        lines.append("    </attributes>")
+
+    nk_idx = {k: f"n{i}" for i, k in enumerate(node_keys)}
+    ek_idx = {k: f"e{i}" for i, k in enumerate(edge_keys)}
+    quote_esc = {'"': "&quot;"}
+
+    lines.append("    <nodes>")
+    for n, attrs in G.nodes(data=True):
+        sn = xml_escape(str(n), quote_esc)
+        if attrs:
+            lines.append(f'      <node id="{sn}" label="{sn}">')
+            lines.append("        <attvalues>")
+            for k, val in attrs.items():
+                v_esc = xml_escape(str(val), quote_esc)
+                lines.append(f'          <attvalue for="{nk_idx[str(k)]}" value="{v_esc}" />')
+            lines.append("        </attvalues>")
+            lines.append("      </node>")
+        else:
+            lines.append(f'      <node id="{sn}" label="{sn}" />')
+    lines.append("    </nodes>")
+
+    lines.append("    <edges>")
+    for eid, item in enumerate(edge_iter):
+        u, v = item[0], item[1]
+        attrs = dict(item[-1])
+        w = attrs.pop("weight", None)
+        su = xml_escape(str(u), quote_esc)
+        sv = xml_escape(str(v), quote_esc)
+        w_attr = f' weight="{w}"' if w is not None else ""
+        if attrs:
+            lines.append(f'      <edge id="{eid}" source="{su}" target="{sv}"{w_attr}>')
+            lines.append("        <attvalues>")
+            for k, val in attrs.items():
+                v_esc = xml_escape(str(val), quote_esc)
+                lines.append(f'          <attvalue for="{ek_idx[str(k)]}" value="{v_esc}" />')
+            lines.append("        </attvalues>")
+            lines.append("      </edge>")
+        else:
+            lines.append(f'      <edge id="{eid}" source="{su}" target="{sv}"{w_attr} />')
+    lines.append("    </edges>")
+    lines.append("  </graph>")
+    lines.append("</gexf>")
+    Path(path).write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _coerce_attr_str(raw: str, ty: str) -> Any:
+    if ty in {"integer", "long", "int"}:
+        try:
+            return int(raw)
+        except ValueError:
+            return raw
+    if ty in {"float", "double"}:
+        try:
+            return float(raw)
+        except ValueError:
+            return raw
+    if ty == "boolean":
+        low = raw.strip().lower()
+        if low == "true":
+            return True
+        if low == "false":
+            return False
+    return raw
+
+
+def read_gexf(
+    path: Union[str, Path], nodetype: Optional[type] = None
+) -> Union[Graph, DiGraph]:
+    """Reads a GEXF XML file into a KernGraph ``Graph`` or ``DiGraph``."""
+    import xml.etree.ElementTree as ET
+
+    root = ET.fromstring(Path(path).read_text(encoding="utf-8"))
+    ns = root.tag[: root.tag.index("}") + 1] if root.tag.startswith("{") else ""
+    graph_el = root.find(f"{ns}graph")
+    if graph_el is None:
+        raise ValueError("GEXF file missing <graph> element")
+    directed = graph_el.attrib.get("defaultedgetype", "undirected") == "directed"
+    g: Union[Graph, DiGraph] = DiGraph() if directed else Graph()
+
+    node_defs: Dict[str, Tuple[str, str]] = {}
+    edge_defs: Dict[str, Tuple[str, str]] = {}
+    for attrs_el in graph_el.findall(f"{ns}attributes"):
+        cls_kind = attrs_el.attrib.get("class", "node")
+        target_map = node_defs if cls_kind == "node" else edge_defs
+        for attr_el in attrs_el.findall(f"{ns}attribute"):
+            aid = attr_el.attrib.get("id", "")
+            title = attr_el.attrib.get("title", aid)
+            ty = attr_el.attrib.get("type", "string")
+            target_map[aid] = (title, ty)
+
+    nodes_el = graph_el.find(f"{ns}nodes")
+    if nodes_el is not None:
+        for n_el in nodes_el.findall(f"{ns}node"):
+            nid = _coerce_label(n_el.attrib["id"], nodetype)
+            n_attrs: Dict[str, Any] = {}
+            attvals = n_el.find(f"{ns}attvalues")
+            if attvals is not None:
+                for av in attvals.findall(f"{ns}attvalue"):
+                    aid = av.attrib.get("for", "")
+                    title, ty = node_defs.get(aid, (aid, "string"))
+                    n_attrs[title] = _coerce_attr_str(av.attrib.get("value", ""), ty)
+            g.add_node(nid, **n_attrs)
+
+    edges_el = graph_el.find(f"{ns}edges")
+    if edges_el is not None:
+        for e_el in edges_el.findall(f"{ns}edge"):
+            u = _coerce_label(e_el.attrib["source"], nodetype)
+            v = _coerce_label(e_el.attrib["target"], nodetype)
+            e_attrs: Dict[str, Any] = {}
+            if "weight" in e_el.attrib:
+                e_attrs["weight"] = float(e_el.attrib["weight"])
+            attvals = e_el.find(f"{ns}attvalues")
+            if attvals is not None:
+                for av in attvals.findall(f"{ns}attvalue"):
+                    aid = av.attrib.get("for", "")
+                    title, ty = edge_defs.get(aid, (aid, "string"))
+                    e_attrs[title] = _coerce_attr_str(av.attrib.get("value", ""), ty)
+            w = e_attrs.pop("weight", None)
+            g.add_edge(u, v, weight=float(w) if w is not None else None, **e_attrs)
+
+    return g
+
+
+def _format_gml_value(val: Any) -> str:
+    if isinstance(val, bool):
+        return "1" if val else "0"
+    if isinstance(val, (int, float)):
+        return str(val)
+    escaped = str(val).replace('"', "'")
+    return f'"{escaped}"'
+
+
+def write_gml(G: Any, path: Union[str, Path]) -> None:
+    """Writes a graph to GML format."""
+    is_multi = bool(getattr(G, "is_multigraph", lambda: False)())
+    nodes = list(G.nodes())
+    node_ids = {n: i for i, n in enumerate(nodes)}
+    lines = ["graph [", f"  directed {1 if G.directed else 0}"]
+    if is_multi:
+        lines.append("  multigraph 1")
+    for n in nodes:
+        lines.append("  node [")
+        lines.append(f"    id {node_ids[n]}")
+        lines.append(f'    label "{str(n).replace(chr(34), chr(39))}"')
+        if hasattr(G, "node_attrs"):
+            for k, v in G.node_attrs(n).items():
+                if k not in {"id", "label"}:
+                    lines.append(f"    {k} {_format_gml_value(v)}")
+        lines.append("  ]")
+
+    edge_iter = G.edges(keys=True, data=True) if is_multi else G.edges(data=True)
+    for item in edge_iter:
+        u, v = item[0], item[1]
+        attrs = item[-1]
+        lines.append("  edge [")
+        lines.append(f"    source {node_ids[u]}")
+        lines.append(f"    target {node_ids[v]}")
+        if is_multi:
+            lines.append(f"    key {_format_gml_value(item[2])}")
+        for k, val in attrs.items():
+            lines.append(f"    {k} {_format_gml_value(val)}")
+        lines.append("  ]")
+    lines.append("]")
+    Path(path).write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def read_gml(path: Union[str, Path], label: str = "label") -> Union[Graph, DiGraph, MultiGraph, MultiDiGraph]:
+    """Reads a GML file into a KernGraph graph."""
+    import re
+
+    text = Path(path).read_text(encoding="utf-8")
+    tokens = re.findall(r'"[^"]*"|\[|\]|[^\s\[\]]+', text)
+
+    def parse_block(pos: int) -> Tuple[Dict[str, Any], int]:
+        out: Dict[str, Any] = {}
+        while pos < len(tokens):
+            tok = tokens[pos]
+            if tok == "]":
+                return out, pos + 1
+            key = tok
+            pos += 1
+            if pos >= len(tokens):
+                break
+            val_tok = tokens[pos]
+            if val_tok == "[":
+                sub, pos = parse_block(pos + 1)
+                if key in out:
+                    if isinstance(out[key], list):
+                        out[key].append(sub)
+                    else:
+                        out[key] = [out[key], sub]
+                else:
+                    out[key] = sub
+            else:
+                pos += 1
+                if val_tok.startswith('"') and val_tok.endswith('"'):
+                    val: Any = val_tok[1:-1]
+                else:
+                    try:
+                        val = int(val_tok)
+                    except ValueError:
+                        try:
+                            val = float(val_tok)
+                        except ValueError:
+                            val = val_tok
+                out[key] = val
+        return out, pos
+
+    parsed, _ = parse_block(0)
+    gdata = parsed.get("graph", parsed)
+    directed = bool(gdata.get("directed", 0))
+    multi = bool(gdata.get("multigraph", 0))
+    if multi:
+        g: Any = MultiDiGraph() if directed else MultiGraph()
+    else:
+        g = DiGraph() if directed else Graph()
+
+    raw_nodes = gdata.get("node", [])
+    if isinstance(raw_nodes, dict):
+        raw_nodes = [raw_nodes]
+    id_to_lbl: Dict[Any, Any] = {}
+    for nd in raw_nodes:
+        nid = nd["id"]
+        lbl = nd.get(label, nid) if label else nid
+        try:
+            if isinstance(lbl, str) and lbl.isdigit():
+                lbl_coerced: Any = int(lbl)
+            else:
+                lbl_coerced = lbl
+        except Exception:
+            lbl_coerced = lbl
+        id_to_lbl[nid] = lbl_coerced
+        attrs = {k: v for k, v in nd.items() if k not in {"id", label}}
+        g.add_node(lbl_coerced, **attrs)
+
+    raw_edges = gdata.get("edge", [])
+    if isinstance(raw_edges, dict):
+        raw_edges = [raw_edges]
+    for ed in raw_edges:
+        u = id_to_lbl.get(ed["source"], ed["source"])
+        v = id_to_lbl.get(ed["target"], ed["target"])
+        attrs = {k: val for k, val in ed.items() if k not in {"source", "target", "key"}}
+        if multi:
+            g.add_edge(u, v, key=ed.get("key"), **attrs)
+        else:
+            g.add_edge(u, v, **attrs)
+    return g
+
+
+def write_pajek(G: Any, path: Union[str, Path]) -> None:
+    """Writes a graph to Pajek ``.net`` format."""
+    labels = None
+    if hasattr(G, "_id_to_label"):
+        labels = ["" if x is None else str(x) for x in G._id_to_label]
+    G._native.export_pajek(str(path), labels=labels)
+
+
+def read_pajek(path: Union[str, Path], nodetype: Optional[type] = None) -> Union[Graph, DiGraph]:
+    """Reads a Pajek ``.net`` file into a KernGraph ``Graph`` or ``DiGraph``."""
+    native, raw_labels = import_pajek_native(str(path))
+    labels = [_coerce_label(lbl, nodetype) for lbl in raw_labels]
+    cls = DiGraph if native.directed else Graph
+    g = cls()
+    g._native = native
+    g._id_to_label = labels
+    g._label_to_id = {lbl: idx for idx, lbl in enumerate(labels)}
+    g._free_ids = []
+    return g

@@ -47,6 +47,9 @@ Documentation = "https://github.com/cellrishi-code/KernGraph#readme"
 Changelog = "https://github.com/cellrishi-code/KernGraph/blob/main/CHANGELOG.md"
 "Bug Tracker" = "https://github.com/cellrishi-code/KernGraph/issues"
 
+[project.entry-points."networkx.backends"]
+kerngraph = "kerngraph.backend:BackendInterface"
+
 [project.optional-dependencies]
 compat = ["networkx>=3.0"]
 numpy = ["numpy>=1.24"]

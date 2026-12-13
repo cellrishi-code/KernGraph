@@ -326,3 +326,290 @@ pub fn connected_components_parallel<G: GraphView>(
     }
     comps
 }
+
+fn unit_dinic_flow(adj_edges: &[Vec<usize>], n_verts: usize, source: usize, sink: usize) -> usize {
+    #[derive(Clone)]
+    struct Edge {
+        to: usize,
+        rev: usize,
+        cap: i32,
+    }
+    let mut adj = vec![Vec::<Edge>::new(); n_verts];
+    for (u, nbrs) in adj_edges.iter().enumerate() {
+        for &v in nbrs {
+            let fwd = adj[u].len();
+            let rev = adj[v].len();
+            adj[u].push(Edge { to: v, rev, cap: 1 });
+            adj[v].push(Edge { to: u, rev: fwd, cap: 0 });
+        }
+    }
+    let mut level = vec![-1i32; n_verts];
+    let mut ptr = vec![0usize; n_verts];
+    let mut q = std::collections::VecDeque::new();
+    let mut flow = 0usize;
+
+    fn dfs(
+        adj: &mut [Vec<Edge>],
+        level: &[i32],
+        ptr: &mut [usize],
+        u: usize,
+        t: usize,
+        pushed: i32,
+    ) -> i32 {
+        if pushed == 0 || u == t {
+            return pushed;
+        }
+        while ptr[u] < adj[u].len() {
+            let i = ptr[u];
+            let to = adj[u][i].to;
+            let cap = adj[u][i].cap;
+            if level[to] == level[u] + 1 && cap > 0 {
+                let tr = dfs(adj, level, ptr, to, t, pushed.min(cap));
+                if tr > 0 {
+                    let rev = adj[u][i].rev;
+                    adj[u][i].cap -= tr;
+                    adj[to][rev].cap += tr;
+                    return tr;
+                }
+            }
+            ptr[u] += 1;
+        }
+        0
+    }
+
+    loop {
+        level.fill(-1);
+        level[source] = 0;
+        q.clear();
+        q.push_back(source);
+        while let Some(u) = q.pop_front() {
+            for e in &adj[u] {
+                if e.cap > 0 && level[e.to] < 0 {
+                    level[e.to] = level[u] + 1;
+                    q.push_back(e.to);
+                }
+            }
+        }
+        if level[sink] < 0 {
+            break;
+        }
+        ptr.fill(0);
+        loop {
+            let pushed = dfs(&mut adj, &level, &mut ptr, source, sink, i32::MAX);
+            if pushed == 0 {
+                break;
+            }
+            flow += pushed as usize;
+        }
+    }
+    flow
+}
+
+/// Computes local `(s, t)` or global edge connectivity.
+pub fn edge_connectivity<G: GraphView>(
+    graph: &G,
+    source: Option<NodeId>,
+    target: Option<NodeId>,
+) -> crate::Result<usize> {
+    let cap = graph.node_capacity();
+    if let (Some(s), Some(t)) = (source, target) {
+        if !graph.has_node(s) {
+            return Err(crate::GraphError::NodeNotFound(s));
+        }
+        if !graph.has_node(t) {
+            return Err(crate::GraphError::NodeNotFound(t));
+        }
+        if s == t {
+            return Ok(0);
+        }
+        let mut adj = vec![Vec::new(); cap];
+        for i in 0..cap {
+            let u = NodeId(i as u32);
+            if graph.has_node(u) {
+                graph.visit_out_neighbors(u, |v, _| {
+                    if v != u {
+                        adj[i].push(v.as_usize());
+                    }
+                });
+            }
+        }
+        return Ok(unit_dinic_flow(&adj, cap, s.as_usize(), t.as_usize()));
+    }
+
+    let active: Vec<usize> = (0..cap).filter(|&i| graph.has_node(NodeId(i as u32))).collect();
+    if active.len() <= 1 {
+        return Ok(0);
+    }
+    if weakly_connected_components(graph).len() > 1 {
+        return Ok(0);
+    }
+
+    let mut adj = vec![Vec::new(); cap];
+    for &i in &active {
+        let u = NodeId(i as u32);
+        graph.visit_out_neighbors(u, |v, _| {
+            if v.as_usize() != i {
+                adj[i].push(v.as_usize());
+            }
+        });
+    }
+
+    // For global edge connectivity: minimum over fixed node s and all other active nodes t (and reverse if directed)
+    let mut best = usize::MAX;
+    let s = active[0];
+    for &t in &active[1..] {
+        let f = unit_dinic_flow(&adj, cap, s, t);
+        best = best.min(f);
+        if graph.is_directed() {
+            best = best.min(unit_dinic_flow(&adj, cap, t, s));
+        }
+        if best == 0 {
+            return Ok(0);
+        }
+    }
+    Ok(best)
+}
+
+/// Computes local `(s, t)` or global node connectivity via vertex-splitting Dinic flow.
+pub fn node_connectivity<G: GraphView>(
+    graph: &G,
+    source: Option<NodeId>,
+    target: Option<NodeId>,
+) -> crate::Result<usize> {
+    let cap = graph.node_capacity();
+    let active: Vec<usize> = (0..cap).filter(|&i| graph.has_node(NodeId(i as u32))).collect();
+
+    let st_node_conn = |s: usize, t: usize| -> usize {
+        if s == t {
+            return 0;
+        }
+        // Vertex split: i_in = 2*i, i_out = 2*i + 1
+        let n_verts = cap * 2;
+        #[derive(Clone)]
+        struct Edge {
+            to: usize,
+            rev: usize,
+            cap: i32,
+        }
+        let mut adj = vec![Vec::<Edge>::new(); n_verts];
+        let add_e = |adj: &mut Vec<Vec<Edge>>, u: usize, v: usize, c: i32| {
+            let f = adj[u].len();
+            let r = adj[v].len();
+            adj[u].push(Edge { to: v, rev: r, cap: c });
+            adj[v].push(Edge { to: u, rev: f, cap: 0 });
+        };
+
+        let inf = (active.len() as i32) + 5;
+        for &i in &active {
+            let c = if i == s || i == t { inf } else { 1 };
+            add_e(&mut adj, 2 * i, 2 * i + 1, c);
+            let u = NodeId(i as u32);
+            graph.visit_out_neighbors(u, |v, _| {
+                let vi = v.as_usize();
+                if vi != i {
+                    add_e(&mut adj, 2 * i + 1, 2 * vi, inf);
+                }
+            });
+        }
+
+        let src = 2 * s + 1;
+        let snk = 2 * t;
+        let mut level = vec![-1i32; n_verts];
+        let mut ptr = vec![0usize; n_verts];
+        let mut q = std::collections::VecDeque::new();
+        let mut flow = 0i32;
+
+        fn dfs(
+            adj: &mut [Vec<Edge>],
+            level: &[i32],
+            ptr: &mut [usize],
+            u: usize,
+            t: usize,
+            pushed: i32,
+        ) -> i32 {
+            if pushed == 0 || u == t {
+                return pushed;
+            }
+            while ptr[u] < adj[u].len() {
+                let i = ptr[u];
+                let to = adj[u][i].to;
+                let cap = adj[u][i].cap;
+                if level[to] == level[u] + 1 && cap > 0 {
+                    let tr = dfs(adj, level, ptr, to, t, pushed.min(cap));
+                    if tr > 0 {
+                        let rev = adj[u][i].rev;
+                        adj[u][i].cap -= tr;
+                        adj[to][rev].cap += tr;
+                        return tr;
+                    }
+                }
+                ptr[u] += 1;
+            }
+            0
+        }
+
+        loop {
+            level.fill(-1);
+            level[src] = 0;
+            q.clear();
+            q.push_back(src);
+            while let Some(u) = q.pop_front() {
+                for e in &adj[u] {
+                    if e.cap > 0 && level[e.to] < 0 {
+                        level[e.to] = level[u] + 1;
+                        q.push_back(e.to);
+                    }
+                }
+            }
+            if level[snk] < 0 {
+                break;
+            }
+            ptr.fill(0);
+            loop {
+                let pushed = dfs(&mut adj, &level, &mut ptr, src, snk, i32::MAX);
+                if pushed == 0 {
+                    break;
+                }
+                flow += pushed;
+                if flow >= inf {
+                    return active.len().saturating_sub(1);
+                }
+            }
+        }
+        flow as usize
+    };
+
+    if let (Some(s), Some(t)) = (source, target) {
+        if !graph.has_node(s) {
+            return Err(crate::GraphError::NodeNotFound(s));
+        }
+        if !graph.has_node(t) {
+            return Err(crate::GraphError::NodeNotFound(t));
+        }
+        return Ok(st_node_conn(s.as_usize(), t.as_usize()));
+    }
+
+    if active.len() <= 1 {
+        return Ok(0);
+    }
+    if weakly_connected_components(graph).len() > 1 {
+        return Ok(0);
+    }
+
+    let mut best = active.len() - 1;
+    // Pick minimum-degree node `v_min` and test against non-neighbors (+ neighbors for complete graphs)
+    for (idx_i, &u) in active.iter().enumerate() {
+        for &v in &active[idx_i + 1..] {
+            if !graph.has_edge(NodeId(u as u32), NodeId(v as u32)) {
+                best = best.min(st_node_conn(u, v));
+            }
+            if graph.is_directed() && !graph.has_edge(NodeId(v as u32), NodeId(u as u32)) {
+                best = best.min(st_node_conn(v, u));
+            }
+            if best == 0 {
+                return Ok(0);
+            }
+        }
+    }
+    Ok(best)
+}

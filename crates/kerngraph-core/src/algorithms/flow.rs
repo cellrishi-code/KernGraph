@@ -1,5 +1,6 @@
-use std::collections::VecDeque;
+use std::collections::{BinaryHeap, VecDeque};
 
+use crate::algorithms::connectivity::connected_components;
 use crate::error::{GraphError, Result};
 use crate::node::NodeId;
 use crate::storage::GraphView;
@@ -9,6 +10,7 @@ struct FlowEdge {
     to: usize,
     rev: usize,
     cap: f64,
+    orig_cap: f64,
 }
 
 fn solve_dinic<G: GraphView>(
@@ -51,11 +53,13 @@ fn solve_dinic<G: GraphView>(
                 to: vi,
                 rev: rev_idx,
                 cap,
+                orig_cap: cap,
             });
             adj[vi].push(FlowEdge {
                 to: u_idx,
                 rev: fwd_idx,
                 cap: if graph.is_directed() { 0.0 } else { cap },
+                orig_cap: if graph.is_directed() { 0.0 } else { cap },
             });
         });
     }
@@ -103,6 +107,185 @@ fn solve_dinic<G: GraphView>(
 pub fn dinic_max_flow<G: GraphView>(graph: &G, source: NodeId, sink: NodeId) -> Result<f64> {
     let (flow, _) = solve_dinic(graph, source, sink)?;
     Ok(flow)
+}
+
+/// Computes maximum flow value and per-edge positive flows `(u, v, flow)`.
+pub fn dinic_max_flow_edges<G: GraphView>(
+    graph: &G,
+    source: NodeId,
+    sink: NodeId,
+) -> Result<(f64, Vec<(NodeId, NodeId, f64)>)> {
+    let (flow, adj) = solve_dinic(graph, source, sink)?;
+    let mut flows = Vec::new();
+    for (u_idx, list) in adj.iter().enumerate() {
+        for e in list {
+            if e.orig_cap > 0.0 && e.orig_cap > e.cap + 1e-12 {
+                flows.push((
+                    NodeId(u_idx as u32),
+                    NodeId(e.to as u32),
+                    e.orig_cap - e.cap,
+                ));
+            }
+        }
+    }
+    Ok((flow, flows))
+}
+
+/// Computes the global minimum cut of an undirected weighted graph via Stoer-Wagner.
+pub fn stoer_wagner_min_cut<G: GraphView>(graph: &G) -> Result<(f64, (Vec<NodeId>, Vec<NodeId>))> {
+    if graph.is_directed() {
+        return Err(GraphError::RequiresUndirected);
+    }
+    let cap = graph.node_capacity();
+    let active: Vec<usize> = (0..cap)
+        .filter(|&i| graph.has_node(NodeId(i as u32)))
+        .collect();
+    if active.len() < 2 {
+        return Err(GraphError::PropertyError(
+            "Stoer-Wagner requires at least 2 nodes".into(),
+        ));
+    }
+
+    let comps = connected_components(graph);
+    if comps.len() > 1 {
+        let p1 = comps[0].clone();
+        let p2: Vec<NodeId> = comps[1..].iter().flatten().copied().collect();
+        return Ok((0.0, (p1, p2)));
+    }
+
+    let n = active.len();
+    let mut orig_to_dense = vec![usize::MAX; cap];
+    for (di, &oi) in active.iter().enumerate() {
+        orig_to_dense[oi] = di;
+    }
+
+    let mut adj_w = vec![vec![0.0f64; n]; n];
+    for (ui, &oi) in active.iter().enumerate() {
+        let u = NodeId(oi as u32);
+        graph.visit_out_neighbors(u, |v, w| {
+            let vi = orig_to_dense[v.as_usize()];
+            if vi != usize::MAX && vi != ui {
+                let weight = w.max(0.0);
+                adj_w[ui][vi] = weight;
+            }
+        });
+    }
+
+    let mut alive = vec![true; n];
+    let mut groups: Vec<Vec<NodeId>> = active.iter().map(|&i| vec![NodeId(i as u32)]).collect();
+    let mut best_cut = f64::INFINITY;
+    let mut best_part: Vec<NodeId> = Vec::new();
+
+    #[derive(Copy, Clone, Debug)]
+    struct KeyNode(f64, usize);
+    impl PartialEq for KeyNode {
+        fn eq(&self, other: &Self) -> bool {
+            self.0.to_bits() == other.0.to_bits() && self.1 == other.1
+        }
+    }
+    impl Eq for KeyNode {}
+    impl Ord for KeyNode {
+        fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+            self.0.total_cmp(&other.0).then_with(|| other.1.cmp(&self.1))
+        }
+    }
+    impl PartialOrd for KeyNode {
+        fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+
+    for phase in 0..(n - 1) {
+        let rem = n - phase;
+        let mut added = vec![false; n];
+        let mut weights = vec![0.0f64; n];
+        let mut heap = BinaryHeap::new();
+
+        let start = (0..n).find(|&i| alive[i]).unwrap();
+        added[start] = true;
+        for j in 0..n {
+            if alive[j] && !added[j] && adj_w[start][j] > 0.0 {
+                weights[j] = adj_w[start][j];
+                heap.push(KeyNode(weights[j], j));
+            }
+        }
+
+        let mut prev = start;
+        let mut last = start;
+        for _step in 1..rem {
+            // Find max-weight unadded alive vertex (fallback scan if disconnected zero-weight)
+            let mut next = usize::MAX;
+            while let Some(KeyNode(w, idx)) = heap.pop() {
+                if alive[idx] && !added[idx] && (w - weights[idx]).abs() <= 1e-12 {
+                    next = idx;
+                    break;
+                }
+            }
+            if next == usize::MAX {
+                next = (0..n)
+                    .filter(|&i| alive[i] && !added[i])
+                    .max_by(|&a, &b| weights[a].total_cmp(&weights[b]))
+                    .unwrap();
+            }
+            added[next] = true;
+            prev = last;
+            last = next;
+            for j in 0..n {
+                if alive[j] && !added[j] && adj_w[next][j] > 0.0 {
+                    weights[j] += adj_w[next][j];
+                    heap.push(KeyNode(weights[j], j));
+                }
+            }
+        }
+
+        let cut_of_phase = weights[last];
+        if cut_of_phase < best_cut {
+            best_cut = cut_of_phase;
+            best_part = groups[last].clone();
+        }
+
+        // Merge `last` into `prev`
+        alive[last] = false;
+        let last_nodes = std::mem::take(&mut groups[last]);
+        groups[prev].extend(last_nodes);
+        for j in 0..n {
+            if alive[j] && j != prev {
+                adj_w[prev][j] += adj_w[last][j];
+                adj_w[j][prev] = adj_w[prev][j];
+            }
+        }
+    }
+
+    let in_part: std::collections::HashSet<u32> = best_part.iter().map(|n| n.0).collect();
+    let other_part: Vec<NodeId> = active
+        .iter()
+        .map(|&i| NodeId(i as u32))
+        .filter(|n| !in_part.contains(&n.0))
+        .collect();
+
+    Ok((best_cut, (best_part, other_part)))
+}
+
+/// Computes a greedy maximal matching (not necessarily maximum) in `O(E)`.
+pub fn maximal_matching<G: GraphView>(graph: &G) -> Vec<(NodeId, NodeId)> {
+    let cap = graph.node_capacity();
+    let mut matched = vec![false; cap];
+    let mut edges = Vec::new();
+    for u_idx in 0..cap {
+        let u = NodeId(u_idx as u32);
+        if !graph.has_node(u) || matched[u_idx] {
+            continue;
+        }
+        graph.visit_out_neighbors(u, |v, _| {
+            let vi = v.as_usize();
+            if !matched[u_idx] && !matched[vi] && u_idx != vi {
+                matched[u_idx] = true;
+                matched[vi] = true;
+                edges.push((u, v));
+            }
+        });
+    }
+    edges
 }
 
 /// Computes minimum s-t cut `(cut_value, reachable, non_reachable)` via Dinic residual graph.

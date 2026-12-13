@@ -633,9 +633,61 @@ pub fn greedy_color<G: GraphView>(graph: &G, strategy: &str) -> Result<Vec<usize
             rev_order
         }
         "sequential" | "random_sequential" => active.clone(),
+        "dsatur" => {
+            // DSATUR coloring: iteratively color node with largest saturation degree
+            let mut sat_colors: Vec<HashSet<usize>> = vec![HashSet::new(); n];
+            let mut colored = vec![false; n];
+            let mut seen_stamp = 0usize;
+            let mut color_stamp = vec![0usize; n + 1];
+
+            for _ in 0..active.len() {
+                let mut best_u = active[0];
+                let mut best_sat = 0usize;
+                let mut best_deg = 0usize;
+                let mut found = false;
+                for &u in &active {
+                    if colored[u] {
+                        continue;
+                    }
+                    let sat = sat_colors[u].len();
+                    let deg = adj[u].len();
+                    if !found
+                        || sat > best_sat
+                        || (sat == best_sat && (deg > best_deg || (deg == best_deg && u < best_u)))
+                    {
+                        found = true;
+                        best_u = u;
+                        best_sat = sat;
+                        best_deg = deg;
+                    }
+                }
+                seen_stamp += 1;
+                for &v in &adj[best_u] {
+                    let c = colors[v];
+                    if c != usize::MAX && c < color_stamp.len() {
+                        color_stamp[c] = seen_stamp;
+                    }
+                }
+                let mut chosen = 0usize;
+                while chosen < color_stamp.len() && color_stamp[chosen] == seen_stamp {
+                    chosen += 1;
+                }
+                if chosen >= color_stamp.len() {
+                    color_stamp.resize(chosen + 1, 0);
+                }
+                colors[best_u] = chosen;
+                colored[best_u] = true;
+                for &v in &adj[best_u] {
+                    if !colored[v] {
+                        sat_colors[v].insert(chosen);
+                    }
+                }
+            }
+            return Ok(colors);
+        }
         other => {
             return Err(GraphError::PropertyError(format!(
-                "Unsupported greedy_color strategy '{other}'. Expected 'largest_first', 'smallest_last', or 'sequential'."
+                "Unsupported greedy_color strategy '{other}'. Expected 'largest_first', 'smallest_last', 'dsatur', or 'sequential'."
             )));
         }
     };
@@ -893,4 +945,261 @@ pub fn eulerian_circuit<G: GraphView>(
         edges.push((NodeId(w[0] as u32), NodeId(w[1] as u32)));
     }
     Ok(edges)
+}
+
+/// Computes biconnected components (sets of nodes) on an undirected graph.
+pub fn biconnected_components<G: GraphView>(graph: &G) -> Result<Vec<Vec<NodeId>>> {
+    if graph.is_directed() {
+        return Err(GraphError::RequiresUndirected);
+    }
+    let n = graph.node_capacity();
+    let mut disc = vec![u32::MAX; n];
+    let mut low = vec![0u32; n];
+    let mut timer = 0u32;
+    let mut edge_stack: Vec<(usize, usize)> = Vec::new();
+    let mut bccs: Vec<Vec<NodeId>> = Vec::new();
+
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for i in 0..n {
+        let u = NodeId(i as u32);
+        if graph.has_node(u) {
+            graph.visit_out_neighbors(u, |v, _| {
+                if v.as_usize() != i {
+                    adj[i].push(v.as_usize());
+                }
+            });
+        }
+    }
+
+    for root in 0..n {
+        if !graph.has_node(NodeId(root as u32)) || disc[root] != u32::MAX {
+            continue;
+        }
+        disc[root] = timer;
+        low[root] = timer;
+        timer += 1;
+        let mut stack: Vec<(usize, usize, usize)> = vec![(root, usize::MAX, 0)];
+
+        while let Some((u, parent, cursor)) = stack.last_mut() {
+            let u_val = *u;
+            let p_val = *parent;
+            if *cursor < adj[u_val].len() {
+                let v = adj[u_val][*cursor];
+                *cursor += 1;
+                if v == p_val {
+                    continue;
+                }
+                if disc[v] == u32::MAX {
+                    disc[v] = timer;
+                    low[v] = timer;
+                    timer += 1;
+                    edge_stack.push((u_val, v));
+                    stack.push((v, u_val, 0));
+                } else if disc[v] < disc[u_val] {
+                    edge_stack.push((u_val, v));
+                    low[u_val] = low[u_val].min(disc[v]);
+                }
+            } else {
+                stack.pop();
+                if p_val != usize::MAX {
+                    low[p_val] = low[p_val].min(low[u_val]);
+                    if low[u_val] >= disc[p_val] {
+                        let mut comp_set = HashSet::new();
+                        while let Some((eu, ev)) = edge_stack.pop() {
+                            comp_set.insert(eu);
+                            comp_set.insert(ev);
+                            if (eu == p_val && ev == u_val) || (eu == u_val && ev == p_val) {
+                                break;
+                            }
+                        }
+                        let mut comp: Vec<NodeId> =
+                            comp_set.into_iter().map(|i| NodeId(i as u32)).collect();
+                        comp.sort_unstable();
+                        bccs.push(comp);
+                    }
+                }
+            }
+        }
+    }
+    Ok(bccs)
+}
+
+/// Computes the degree assortativity coefficient (Pearson correlation of endpoint degrees).
+pub fn degree_assortativity_coefficient<G: GraphView>(graph: &G) -> f64 {
+    let cap = graph.node_capacity();
+    let mut deg = vec![0.0f64; cap];
+    for i in 0..cap {
+        let u = NodeId(i as u32);
+        if graph.has_node(u) {
+            deg[i] = if graph.is_directed() {
+                (graph.in_degree(u) + graph.out_degree(u)) as f64
+            } else {
+                graph.out_degree(u) as f64
+            };
+        }
+    }
+
+    let mut xs: Vec<f64> = Vec::new();
+    let mut ys: Vec<f64> = Vec::new();
+    for u_idx in 0..cap {
+        let u = NodeId(u_idx as u32);
+        if !graph.has_node(u) {
+            continue;
+        }
+        let du = if graph.is_directed() {
+            graph.out_degree(u) as f64
+        } else {
+            deg[u_idx]
+        };
+        graph.visit_out_neighbors(u, |v, _| {
+            let vi = v.as_usize();
+            let dv = if graph.is_directed() {
+                graph.in_degree(v) as f64
+            } else {
+                deg[vi]
+            };
+            xs.push(du);
+            ys.push(dv);
+        });
+    }
+
+    if xs.is_empty() {
+        return f64::NAN;
+    }
+    let m = xs.len() as f64;
+    let mx = xs.iter().sum::<f64>() / m;
+    let my = ys.iter().sum::<f64>() / m;
+    let mut num = 0.0;
+    let mut vx = 0.0;
+    let mut vy = 0.0;
+    for (&x, &y) in xs.iter().zip(ys.iter()) {
+        let dx = x - mx;
+        let dy = y - my;
+        num += dx * dy;
+        vx += dx * dx;
+        vy += dy * dy;
+    }
+    let denom = (vx * vy).sqrt();
+    if denom <= 1e-15 {
+        f64::NAN
+    } else {
+        num / denom
+    }
+}
+
+/// Computes overall reciprocity of a directed graph (`2 * |mutual_edges| / |edges|`, or `0.0`).
+pub fn reciprocity<G: GraphView>(graph: &G) -> Result<f64> {
+    if !graph.is_directed() {
+        return Err(GraphError::RequiresDirected);
+    }
+    let cap = graph.node_capacity();
+    let mut total = 0usize;
+    let mut mutual = 0usize;
+    for u_idx in 0..cap {
+        let u = NodeId(u_idx as u32);
+        if !graph.has_node(u) {
+            continue;
+        }
+        graph.visit_out_neighbors(u, |v, _| {
+            if v != u {
+                total += 1;
+                if graph.has_edge(v, u) {
+                    mutual += 1;
+                }
+            }
+        });
+    }
+    if total == 0 {
+        Ok(0.0)
+    } else {
+        Ok((mutual as f64) / (total as f64))
+    }
+}
+
+/// Returns a frequency list where index `d` is the count of nodes with degree `d`.
+pub fn degree_histogram<G: GraphView>(graph: &G) -> Vec<usize> {
+    let cap = graph.node_capacity();
+    let mut max_d = 0usize;
+    let mut degs = Vec::with_capacity(graph.node_count());
+    for i in 0..cap {
+        let u = NodeId(i as u32);
+        if graph.has_node(u) {
+            let d = if graph.is_directed() {
+                graph.in_degree(u) + graph.out_degree(u)
+            } else {
+                graph.out_degree(u)
+            };
+            max_d = max_d.max(d);
+            degs.push(d);
+        }
+    }
+    if degs.is_empty() {
+        return Vec::new();
+    }
+    let mut hist = vec![0usize; max_d + 1];
+    for d in degs {
+        hist[d] += 1;
+    }
+    hist
+}
+
+/// Projects a bipartite graph onto `nodes`, creating edges between pairs sharing a neighbor.
+pub fn bipartite_projected_graph<G: GraphView>(
+    graph: &G,
+    nodes: &[NodeId],
+    weighted: bool,
+) -> Result<(CsrGraph, Vec<NodeId>)> {
+    let cap = graph.node_capacity();
+    let mut in_subset = vec![usize::MAX; cap];
+    let mut kept = Vec::with_capacity(nodes.len());
+    for &u in nodes {
+        if !graph.has_node(u) {
+            return Err(GraphError::NodeNotFound(u));
+        }
+        if in_subset[u.as_usize()] == usize::MAX {
+            in_subset[u.as_usize()] = kept.len();
+            kept.push(u);
+        }
+    }
+
+    // Group subset nodes by shared opposite-side neighbors
+    let mut opp_to_sub: std::collections::HashMap<usize, Vec<usize>> =
+        std::collections::HashMap::new();
+    for (si, &u) in kept.iter().enumerate() {
+        graph.visit_out_neighbors(u, |v, _| {
+            let vi = v.as_usize();
+            if in_subset[vi] == usize::MAX {
+                opp_to_sub.entry(vi).or_default().push(si);
+            }
+        });
+    }
+
+    let mut pair_counts: std::collections::HashMap<(usize, usize), usize> =
+        std::collections::HashMap::new();
+    for mut group in opp_to_sub.into_values() {
+        group.sort_unstable();
+        group.dedup();
+        for i in 0..group.len() {
+            for j in (i + 1)..group.len() {
+                *pair_counts.entry((group[i], group[j])).or_insert(0) += 1;
+            }
+        }
+    }
+
+    let mut edges = Vec::with_capacity(pair_counts.len());
+    let mut weights = Vec::with_capacity(pair_counts.len());
+    let mut items: Vec<_> = pair_counts.into_iter().collect();
+    items.sort_unstable_by_key(|&(k, _)| k);
+    for ((u, v), cnt) in items {
+        edges.push((NodeId(u as u32), NodeId(v as u32)));
+        weights.push(cnt as f64);
+    }
+
+    let csr = CsrGraph::from_edges(
+        kept.len(),
+        false,
+        &edges,
+        if weighted { Some(&weights) } else { None },
+    )?;
+    Ok((csr, kept))
 }

@@ -3,8 +3,8 @@ use std::io::{BufWriter, Write};
 use std::path::Path;
 
 use kerngraph_core::{
-    CompactBitset, CsrGraph, GraphView, MutableGraph, NodeId, PropertyColumn, PropertyType,
-    PropertyValue, TypedPropertyStore,
+    CompactBitset, CsrGraph, GraphView, MutableGraph, MutableMultiGraph, NodeId, PropertyColumn,
+    PropertyType, PropertyValue, TypedPropertyStore,
 };
 
 use crate::checksum::crc32;
@@ -20,6 +20,7 @@ pub const FLAG_CSR: u32 = 1 << 2;
 pub const FLAG_HAS_LABELS: u32 = 1 << 3;
 pub const FLAG_HAS_NODE_PROPS: u32 = 1 << 4;
 pub const FLAG_HAS_ALIVE_MASK: u32 = 1 << 5;
+pub const FLAG_MULTIGRAPH: u32 = 1 << 6;
 
 /// Policy governing how Python node labels and attributes are serialized.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -51,6 +52,11 @@ pub enum LoadedGraph {
     },
     Mutable {
         graph: MutableGraph,
+        metadata: String,
+        labels_blob: Option<Vec<u8>>,
+    },
+    Multi {
+        graph: MutableMultiGraph,
         metadata: String,
         labels_blob: Option<Vec<u8>>,
     },
@@ -275,7 +281,7 @@ pub fn encode_csr_snapshot(
     metadata: &str,
     labels_blob: Option<&[u8]>,
 ) -> Vec<u8> {
-    encode_snapshot_inner(graph, true, None, metadata, labels_blob)
+    encode_snapshot_inner(graph, true, None, None, metadata, labels_blob)
 }
 
 /// Encodes a `MutableGraph` into the versioned `.kg` binary format.
@@ -289,15 +295,34 @@ pub fn encode_mutable_snapshot(
         &csr,
         false,
         Some(graph.alive_bitset()),
+        None,
         metadata,
         labels_blob,
     )
+}
+
+/// Encodes a `MutableMultiGraph` into the versioned `.kg` binary format.
+pub fn encode_multigraph_snapshot(
+    graph: &MutableMultiGraph,
+    metadata: &str,
+    labels_blob: Option<&[u8]>,
+) -> Result<Vec<u8>> {
+    let (csr, keys) = graph.to_csr_with_keys()?;
+    Ok(encode_snapshot_inner(
+        &csr,
+        false,
+        Some(graph.alive_bitset()),
+        Some(&keys),
+        metadata,
+        labels_blob,
+    ))
 }
 
 fn encode_snapshot_inner(
     csr: &CsrGraph,
     is_csr_origin: bool,
     alive_mask: Option<&CompactBitset>,
+    edge_keys: Option<&[u32]>,
     metadata: &str,
     labels_blob: Option<&[u8]>,
 ) -> Vec<u8> {
@@ -321,6 +346,9 @@ fn encode_snapshot_inner(
     if alive_mask.is_some() {
         flags |= FLAG_HAS_ALIVE_MASK;
     }
+    if edge_keys.is_some() {
+        flags |= FLAG_MULTIGRAPH;
+    }
 
     let meta_bytes = metadata.as_bytes();
     let mut body = Vec::new();
@@ -342,6 +370,14 @@ fn encode_snapshot_inner(
         for &w in ws {
             body.extend_from_slice(&w.to_le_bytes());
         }
+    }
+
+    // Optional edge keys for MutableMultiGraph
+    if let Some(keys) = edge_keys {
+        for &k in keys {
+            body.extend_from_slice(&k.to_le_bytes());
+        }
+        push_padded_zeros(&mut body);
     }
 
     // Optional alive bitset for MutableGraph
@@ -496,6 +532,17 @@ pub fn decode_snapshot(bytes: &[u8]) -> Result<LoadedGraph> {
         None
     };
 
+    let edge_keys = if (hdr.flags & FLAG_MULTIGRAPH) != 0 {
+        let mut ks = Vec::with_capacity(total_adj);
+        for _ in 0..total_adj {
+            ks.push(reader.read_u32("multi edge key")?);
+        }
+        reader.align_8("edge key padding")?;
+        Some(ks)
+    } else {
+        None
+    };
+
     let alive_mask = if (hdr.flags & FLAG_HAS_ALIVE_MASK) != 0 {
         let len_bits = reader.read_u64("alive bits len")? as usize;
         let num_words = reader.read_u64("alive words len")? as usize;
@@ -531,6 +578,45 @@ pub fn decode_snapshot(bytes: &[u8]) -> Result<LoadedGraph> {
         weights,
         node_props,
     )?;
+
+    if let Some(keys) = edge_keys {
+        let mut mmg = MutableMultiGraph::new(hdr.num_nodes, directed)?;
+        if let Some(ref mask) = alive_mask {
+            for u_idx in 0..hdr.num_nodes {
+                if !mask.get(u_idx) {
+                    mmg.remove_node(NodeId(u_idx as u32))?;
+                }
+            }
+        }
+        let ws_opt = csr.weights();
+        for u_idx in 0..hdr.num_nodes {
+            let u = NodeId(u_idx as u32);
+            let start = csr.offsets()[u_idx];
+            let end = csr.offsets()[u_idx + 1];
+            for pos in start..end {
+                let v = csr.destinations()[pos];
+                if directed || u.0 <= v.0 {
+                    let k = keys[pos];
+                    let w = ws_opt.map(|ws| ws[pos]);
+                    mmg.add_edge_with_key(u, v, Some(k), w)?;
+                }
+            }
+        }
+        if let Some(props) = csr.node_properties() {
+            for key in props.keys() {
+                for u_idx in 0..hdr.num_nodes {
+                    if let Some(val) = props.get(key, u_idx) {
+                        let _ = mmg.set_node_property(NodeId(u_idx as u32), key, val);
+                    }
+                }
+            }
+        }
+        return Ok(LoadedGraph::Multi {
+            graph: mmg,
+            metadata,
+            labels_blob,
+        });
+    }
 
     if (hdr.flags & FLAG_CSR) != 0 {
         Ok(LoadedGraph::Csr {
@@ -638,6 +724,17 @@ pub fn save_mutable(
     labels_blob: Option<&[u8]>,
 ) -> Result<()> {
     let bytes = encode_mutable_snapshot(graph, metadata, labels_blob);
+    write_atomic(path, &bytes)
+}
+
+/// Saves a `MutableMultiGraph` snapshot atomically to disk.
+pub fn save_multigraph(
+    path: &Path,
+    graph: &MutableMultiGraph,
+    metadata: &str,
+    labels_blob: Option<&[u8]>,
+) -> Result<()> {
+    let bytes = encode_multigraph_snapshot(graph, metadata, labels_blob)?;
     write_atomic(path, &bytes)
 }
 

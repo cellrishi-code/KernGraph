@@ -5,12 +5,25 @@ from __future__ import annotations
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 
 from ._kerngraph import compose_native, disjoint_union_native, intersection_native
+from .exceptions import NetworkXError, NetworkXNoPath, NetworkXUnfeasible
 from .graphs import CsrGraph, DiGraph, Graph, IndexedGraph, _LabelledGraph
+from .interop import (
+    adjacency_matrix,
+    algebraic_connectivity,
+    laplacian_matrix,
+    normalized_laplacian_matrix,
+)
 from .types import GraphProtocol
 
 
 def _is_labelled(G: Any) -> bool:
     return isinstance(G, _LabelledGraph)
+
+
+def _resolve_weighted_graph(G: Any, weight: Optional[str]) -> Any:
+    if weight is not None and isinstance(G, _LabelledGraph):
+        return G._with_weight_attr(weight)
+    return G
 
 
 def _norm_score_dict(G: GraphProtocol, raw: Union[Dict[Any, Any], Sequence[Any]]) -> Dict[Any, Any]:
@@ -60,10 +73,11 @@ def has_path(G: Any, source: Any, target: Any) -> bool:
 def shortest_path(
     G: Any, source: Any, target: Any, weight: Optional[str] = None
 ) -> List[Any]:
+    G_w = _resolve_weighted_graph(G, weight)
     weighted = weight is not None
-    path = G.shortest_path(source, target, weighted=weighted)
+    path = G_w.shortest_path(source, target, weighted=weighted)
     if path is None:
-        raise ValueError(f"No path between {source!r} and {target!r}.")
+        raise NetworkXNoPath(f"No path between {source!r} and {target!r}.")
     return path
 
 
@@ -74,35 +88,96 @@ def shortest_path_length(
     weight: Optional[str] = None,
     cutoff: Optional[int] = None,
 ) -> Union[int, float, Dict[Any, Union[int, float]]]:
+    G_w = _resolve_weighted_graph(G, weight)
     if target is None and weight is None:
-        return G.single_source_shortest_path_length(source, cutoff=cutoff)
+        return G_w.single_source_shortest_path_length(source, cutoff=cutoff)
     if weight is not None:
-        res = G.dijkstra(source, target=target)
+        res = G_w.dijkstra(source, target=target)
         if target is not None:
             if res is None:
-                raise ValueError(f"No path between {source!r} and {target!r}.")
+                raise NetworkXNoPath(f"No path between {source!r} and {target!r}.")
             return float(res["distance"])
         if isinstance(res, dict) and "distances" in res:
-            return {n: res["distances"][n] for n in G._raw_nodes() if res["distances"][n] != float("inf")}
+            return {n: res["distances"][n] for n in G_w._raw_nodes() if res["distances"][n] != float("inf")}
         return {k: v for k, v in res.items() if v != float("inf")}
-    path = shortest_path(G, source, target, weight=None)
+    path = shortest_path(G_w, source, target, weight=None)
     return len(path) - 1
 
 
-def dijkstra_path(G: Any, source: Any, target: Any) -> List[Any]:
-    res = G.dijkstra(source, target=target)
+def dijkstra_path(G: Any, source: Any, target: Any, weight: Optional[str] = "weight") -> List[Any]:
+    G_w = _resolve_weighted_graph(G, weight)
+    res = G_w.dijkstra(source, target=target)
     if res is None:
-        raise ValueError(f"No path between {source!r} and {target!r}.")
+        raise NetworkXNoPath(f"No path between {source!r} and {target!r}.")
     return list(res["path"])
 
 
-def bellman_ford(G: Any, source: Any) -> Dict[Any, float]:
+def astar_path(
+    G: Any,
+    source: Any,
+    target: Any,
+    heuristic: Optional[Any] = None,
+    weight: Optional[str] = "weight",
+) -> List[Any]:
+    G_w = _resolve_weighted_graph(G, weight)
+    res = G_w.astar_path(source, target, heuristic=heuristic)
+    if res is None:
+        raise NetworkXNoPath(f"Node {target!r} not reachable from {source!r}.")
+    return list(res[1])
+
+
+def astar_path_length(
+    G: Any,
+    source: Any,
+    target: Any,
+    heuristic: Optional[Any] = None,
+    weight: Optional[str] = "weight",
+) -> float:
+    G_w = _resolve_weighted_graph(G, weight)
+    res = G_w.astar_path(source, target, heuristic=heuristic)
+    if res is None:
+        raise NetworkXNoPath(f"Node {target!r} not reachable from {source!r}.")
+    return float(res[0])
+
+
+def bellman_ford(G: Any, source: Any, weight: Optional[str] = "weight") -> Dict[Any, float]:
     """Computes single-source shortest path distances allowing negative edge weights."""
-    res = G.bellman_ford(source)
-    if _is_labelled(G):
+    G_w = _resolve_weighted_graph(G, weight)
+    res = G_w.bellman_ford(source)
+    if _is_labelled(G_w):
         return {k: float(v) for k, v in res.items() if v != float("inf")}
     dists = res["distances"]
-    return {n: float(dists[n]) for n in G._raw_nodes() if dists[n] != float("inf")}
+    return {n: float(dists[n]) for n in G_w._raw_nodes() if dists[n] != float("inf")}
+
+
+def negative_edge_cycle(G: Any, weight: Optional[str] = "weight") -> bool:
+    G_w = _resolve_weighted_graph(G, weight)
+    return bool(G_w.negative_edge_cycle())
+
+
+def floyd_warshall(G: Any, weight: Optional[str] = "weight") -> Dict[Any, Dict[Any, float]]:
+    G_w = _resolve_weighted_graph(G, weight)
+    res = G_w.floyd_warshall()
+    if isinstance(res, dict):
+        return res
+    nodes = G_w._raw_nodes()
+    return {
+        u: {v: float(res[u][v]) for v in nodes if res[u][v] != float("inf")}
+        for u in nodes
+    }
+
+
+def all_shortest_paths(
+    G: Any,
+    source: Any,
+    target: Any,
+    weight: Optional[str] = None,
+) -> List[List[Any]]:
+    G_w = _resolve_weighted_graph(G, weight)
+    paths = G_w.all_shortest_paths(source, target, weighted=weight is not None)
+    if not paths:
+        raise NetworkXNoPath(f"No path between {source!r} and {target!r}.")
+    return paths
 
 
 def all_pairs_shortest_path_length(
@@ -112,11 +187,12 @@ def all_pairs_shortest_path_length(
     workers: Optional[int] = None,
 ) -> Dict[Any, Dict[Any, float]]:
     """Computes all-pairs shortest path lengths as ``{source: {target: distance}}``."""
+    G_w = _resolve_weighted_graph(G, weight)
     weighted = weight is not None
-    res = G.all_pairs_shortest_path(weighted=weighted, parallel=parallel, workers=workers)
+    res = G_w.all_pairs_shortest_path(weighted=weighted, parallel=parallel, workers=workers)
     if isinstance(res, dict):
         return res
-    nodes = G._raw_nodes()
+    nodes = G_w._raw_nodes()
     out: Dict[Any, Dict[Any, float]] = {}
     for u in nodes:
         row = res[u]
@@ -127,13 +203,32 @@ def all_pairs_shortest_path_length(
 def k_shortest_paths(
     G: Any, source: Any, target: Any, k: int, weight: Optional[str] = None
 ) -> List[Tuple[List[Any], float]]:
-    return list(G.k_shortest_paths(source, target, k, weighted=weight is not None))
+    G_w = _resolve_weighted_graph(G, weight)
+    return list(G_w.k_shortest_paths(source, target, k, weighted=weight is not None))
 
 
 def all_simple_paths(
     G: Any, source: Any, target: Any, cutoff: Optional[int] = None
 ) -> List[List[Any]]:
     return list(G.all_simple_paths(source, target, cutoff=cutoff))
+
+
+def eccentricity(
+    G: Any, v: Optional[Any] = None, parallel: bool = False, workers: Optional[int] = None
+) -> Union[int, Dict[Any, int]]:
+    raw = G.eccentricities(parallel=parallel, workers=workers)
+    ecc_map = _norm_score_dict(G, raw)
+    if v is not None:
+        return int(ecc_map[v])
+    return ecc_map
+
+
+def center(G: Any, parallel: bool = False, workers: Optional[int] = None) -> List[Any]:
+    return list(G.center(parallel=parallel, workers=workers))
+
+
+def periphery(G: Any, parallel: bool = False, workers: Optional[int] = None) -> List[Any]:
+    return list(G.periphery(parallel=parallel, workers=workers))
 
 
 def diameter(G: Any, parallel: bool = False, workers: Optional[int] = None) -> int:
@@ -147,8 +242,9 @@ def radius(G: Any, parallel: bool = False, workers: Optional[int] = None) -> int
 def average_shortest_path_length(
     G: Any, weight: Optional[str] = None, parallel: bool = False, workers: Optional[int] = None
 ) -> float:
+    G_w = _resolve_weighted_graph(G, weight)
     return float(
-        G.average_shortest_path_length(
+        G_w.average_shortest_path_length(
             weighted=weight is not None, parallel=parallel, workers=workers
         )
     )
@@ -170,7 +266,8 @@ def pagerank(
     workers: Optional[int] = None,
     as_numpy: bool = False,
 ) -> Any:
-    res = G.pagerank(
+    G_w = _resolve_weighted_graph(G, weight)
+    res = G_w.pagerank(
         alpha=alpha,
         max_iter=max_iter,
         tol=tol,
@@ -184,7 +281,7 @@ def pagerank(
         return res
     if isinstance(res, dict) and "scores" in res:
         scores = res["scores"]
-        return {n: scores[n] for n in G._raw_nodes()}
+        return {n: scores[n] for n in G_w._raw_nodes()}
     return res
 
 
@@ -202,8 +299,9 @@ def hits(
 def eigenvector_centrality(
     G: Any, max_iter: int = 100, tol: float = 1e-6, weight: Optional[str] = None
 ) -> Dict[Any, float]:
+    G_w = _resolve_weighted_graph(G, weight)
     return _norm_score_dict(
-        G, G.eigenvector_centrality(max_iter=max_iter, tol=tol, weighted=weight is not None)
+        G_w, G_w.eigenvector_centrality(max_iter=max_iter, tol=tol, weighted=weight is not None)
     )
 
 
@@ -216,9 +314,10 @@ def katz_centrality(
     normalized: bool = True,
     weight: Optional[str] = None,
 ) -> Dict[Any, float]:
+    G_w = _resolve_weighted_graph(G, weight)
     return _norm_score_dict(
-        G,
-        G.katz_centrality(
+        G_w,
+        G_w.katz_centrality(
             alpha=alpha,
             beta=beta,
             max_iter=max_iter,
@@ -257,15 +356,16 @@ def betweenness_centrality(
     workers: Optional[int] = None,
     as_numpy: bool = False,
 ) -> Any:
+    G_w = _resolve_weighted_graph(G, weight)
     raw = _call_as_numpy(
-        G.betweenness_centrality,
+        G_w.betweenness_centrality,
         normalized=normalized,
         weighted=weight is not None,
         parallel=parallel,
         workers=workers,
         as_numpy=as_numpy,
     )
-    return raw if as_numpy else _norm_score_dict(G, raw)
+    return raw if as_numpy else _norm_score_dict(G_w, raw)
 
 
 def edge_betweenness_centrality(
@@ -275,7 +375,8 @@ def edge_betweenness_centrality(
     parallel: bool = False,
     workers: Optional[int] = None,
 ) -> Dict[Tuple[Any, Any], float]:
-    res = G.edge_betweenness_centrality(
+    G_w = _resolve_weighted_graph(G, weight)
+    res = G_w.edge_betweenness_centrality(
         normalized=normalized,
         weighted=weight is not None,
         parallel=parallel,
@@ -310,35 +411,55 @@ def weakly_connected_components(G: Any) -> List[List[Any]]:
 
 
 def louvain_communities(
-    G: Any, resolution: float = 1.0, max_iter: int = 20
+    G: Any, resolution: float = 1.0, max_iter: int = 20, weight: Optional[str] = "weight"
 ) -> List[Set[Any]]:
-    res = G.louvain_communities(resolution=resolution, max_iter=max_iter)
+    G_w = _resolve_weighted_graph(G, weight)
+    res = G_w.louvain_communities(resolution=resolution, max_iter=max_iter)
     return [set(c) for c in res["communities"]]
+
+
+def modularity(
+    G: Any,
+    communities: Sequence[Iterable[Any]],
+    weight: Optional[str] = "weight",
+    resolution: float = 1.0,
+) -> float:
+    G_w = _resolve_weighted_graph(G, weight)
+    return float(G_w.modularity(communities, resolution=resolution))
 
 
 def label_propagation_communities(G: Any, max_iter: int = 15) -> List[Set[Any]]:
     return [set(c) for c in G.label_propagation_communities(max_iter=max_iter)]
 
 
-def minimum_spanning_tree(G: Any, algorithm: str = "kruskal") -> Union[Graph, IndexedGraph]:
-    res = G.minimum_spanning_tree(algorithm=algorithm)
-    if _is_labelled(G):
+def minimum_spanning_tree(
+    G: Any, weight: Optional[str] = "weight", algorithm: str = "kruskal"
+) -> Union[Graph, IndexedGraph]:
+    G_w = _resolve_weighted_graph(G, weight)
+    res = G_w.minimum_spanning_tree(algorithm=algorithm)
+    if _is_labelled(G_w):
         out = Graph()
-        for n in G.nodes():
+        for n in G_w.nodes():
             out.add_node(n)
         out.add_edges_from(res["edges"])
         return out
-    out_idx = IndexedGraph(num_nodes=G.num_nodes, directed=False)
+    out_idx = IndexedGraph(num_nodes=G_w.num_nodes, directed=False)
     out_idx.add_edges_from(res["edges"])
     return out_idx
 
 
 def topological_sort(G: Any) -> List[Any]:
-    return list(G.topological_sort())
+    try:
+        return list(G.topological_sort())
+    except ValueError as exc:
+        raise NetworkXUnfeasible(str(exc)) from exc
 
 
 def lexicographical_topological_sort(G: Any) -> List[Any]:
-    return list(G.lexicographical_topological_sort())
+    try:
+        return list(G.lexicographical_topological_sort())
+    except ValueError as exc:
+        raise NetworkXUnfeasible(str(exc)) from exc
 
 
 def is_directed_acyclic_graph(G: Any) -> bool:
@@ -585,3 +706,171 @@ def reverse(G: Any, copy: bool = True) -> Any:
 
 def relabel_nodes(G: _LabelledGraph, mapping: Dict[Any, Any], copy: bool = True) -> _LabelledGraph:
     return G.relabel_nodes(mapping, copy=copy)
+
+
+# ---------------------------------------------------------------------------
+# Phase 2: Cliques, Cycles, Flows, Connectivity, Matching, Trees & Structure
+# ---------------------------------------------------------------------------
+
+
+def find_cliques(G: Any) -> List[List[Any]]:
+    return list(G.find_cliques())
+
+
+def graph_clique_number(G: Any) -> int:
+    return int(G.graph_clique_number())
+
+
+def maximal_independent_set(
+    G: Any, nodes: Optional[Sequence[Any]] = None, seed: int = 42
+) -> List[Any]:
+    return list(G.maximal_independent_set(nodes=nodes, seed=seed))
+
+
+def cycle_basis(G: Any, root: Optional[Any] = None) -> List[List[Any]]:
+    return list(G.cycle_basis(root=root))
+
+
+def simple_cycles(G: Any) -> List[List[Any]]:
+    return list(G.simple_cycles())
+
+
+def find_cycle(G: Any, source: Optional[Any] = None) -> List[Tuple[Any, Any]]:
+    res = G.find_cycle(source=source)
+    if res is None:
+        raise NetworkXNoPath("No cycle found.")
+    return list(res)
+
+
+def maximum_flow(
+    G: Any, s: Any, t: Any, capacity: str = "weight"
+) -> Tuple[float, Dict[Any, Dict[Any, float]]]:
+    G_w = _resolve_weighted_graph(G, capacity)
+    return G_w.maximum_flow(s, t)
+
+
+def stoer_wagner(
+    G: Any, weight: str = "weight"
+) -> Tuple[float, Tuple[List[Any], List[Any]]]:
+    G_w = _resolve_weighted_graph(G, weight)
+    return G_w.stoer_wagner()
+
+
+def node_connectivity(G: Any, s: Optional[Any] = None, t: Optional[Any] = None) -> int:
+    return int(G.node_connectivity(source=s, target=t))
+
+
+def edge_connectivity(G: Any, s: Optional[Any] = None, t: Optional[Any] = None) -> int:
+    return int(G.edge_connectivity(source=s, target=t))
+
+
+def biconnected_components(G: Any) -> List[Set[Any]]:
+    return list(G.biconnected_components())
+
+
+def maximal_matching(G: Any) -> Set[Tuple[Any, Any]]:
+    return set(G.maximal_matching())
+
+
+def degree_assortativity_coefficient(G: Any) -> float:
+    return float(G.degree_assortativity_coefficient())
+
+
+def reciprocity(G: Any) -> float:
+    return float(G.reciprocity())
+
+
+def degree_histogram(G: Any) -> List[int]:
+    return list(G.degree_histogram())
+
+
+def bipartite_sets(G: Any) -> Tuple[Set[Any], Set[Any]]:
+    col = G.is_bipartite()
+    if col is None:
+        raise NetworkXError("Graph is not bipartite.")
+    if isinstance(col, dict):
+        s0 = {n for n, side in col.items() if side == 0}
+        s1 = {n for n, side in col.items() if side == 1}
+        return s0, s1
+    nodes = G._raw_nodes()
+    s0 = {n for n in nodes if col[n] == 0}
+    s1 = {n for n in nodes if col[n] == 1}
+    return s0, s1
+
+
+def bipartite_projected_graph(
+    G: Any, nodes: Sequence[Any], multigraph: bool = False
+) -> Any:
+    _ = multigraph
+    return G.bipartite_projected_graph(nodes, weighted=False)
+
+
+def bipartite_weighted_projected_graph(G: Any, nodes: Sequence[Any]) -> Any:
+    return G.bipartite_projected_graph(nodes, weighted=True)
+
+
+def maximum_spanning_tree(
+    G: Any, weight: Optional[str] = "weight"
+) -> Union[Graph, IndexedGraph]:
+    G_w = _resolve_weighted_graph(G, weight)
+    res = G_w.maximum_spanning_tree()
+    if _is_labelled(G_w):
+        out = Graph()
+        for n in G_w.nodes():
+            out.add_node(n)
+        out.add_edges_from(res["edges"])
+        return out
+    out_idx = IndexedGraph(num_nodes=G_w.num_nodes, directed=False)
+    out_idx.add_edges_from(res["edges"])
+    return out_idx
+
+
+def bfs_tree(G: Any, source: Any) -> DiGraph:
+    t = DiGraph()
+    t.add_node(source)
+    t.add_edges_from(bfs_edges(G, source))
+    return t
+
+
+def dfs_tree(G: Any, source: Any) -> DiGraph:
+    t = DiGraph()
+    t.add_node(source)
+    t.add_edges_from(dfs_edges(G, source))
+    return t
+
+
+def _induced_labelled_subgraph(G: Any, keep_nodes: Sequence[Any]) -> Any:
+    keep_set = set(keep_nodes)
+    out = DiGraph() if G.directed else Graph()
+    for n in keep_nodes:
+        attrs = G.node_attrs(n) if hasattr(G, "node_attrs") else {}
+        out.add_node(n, **attrs)
+    edges_payload = []
+    for u, v, w in G._raw_edges(weights=True):
+        if u in keep_set and v in keep_set:
+            if hasattr(G, "_build_edge_attr_dict"):
+                d = G._build_edge_attr_dict(u, v, w)
+                edges_payload.append((u, v, d) if d else (u, v))
+            else:
+                edges_payload.append((u, v, w) if w != 1.0 else (u, v))
+    if edges_payload:
+        out.add_edges_from(edges_payload)
+    return out
+
+
+def k_core(G: Any, k: Optional[int] = None) -> Any:
+    cores = core_number(G)
+    if not cores:
+        return DiGraph() if G.directed else Graph()
+    target_k = max(cores.values()) if k is None else int(k)
+    keep = [n for n, c in cores.items() if c >= target_k]
+    return _induced_labelled_subgraph(G, keep)
+
+
+def k_shell(G: Any, k: Optional[int] = None) -> Any:
+    cores = core_number(G)
+    if not cores:
+        return DiGraph() if G.directed else Graph()
+    target_k = max(cores.values()) if k is None else int(k)
+    keep = [n for n, c in cores.items() if c == target_k]
+    return _induced_labelled_subgraph(G, keep)

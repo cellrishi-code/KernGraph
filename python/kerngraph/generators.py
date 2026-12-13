@@ -5,19 +5,30 @@ from __future__ import annotations
 from typing import Any, Optional, Sequence, Type, Union
 
 from ._kerngraph import (
+    gen_balanced_tree,
     gen_barabasi_albert_graph,
+    gen_barbell_graph,
     gen_complete_graph,
+    gen_configuration_model,
     gen_cycle_graph,
     gen_erdos_renyi_graph,
+    gen_expected_degree_graph,
     gen_gnm_random_graph,
     gen_grid_2d_graph,
+    gen_hypercube_graph,
     gen_karate_club_graph,
+    gen_ladder_graph,
+    gen_lollipop_graph,
     gen_path_graph,
+    gen_petersen_graph,
+    gen_powerlaw_cluster_graph,
+    gen_random_regular_graph,
     gen_star_graph,
     gen_stochastic_block_model,
     gen_watts_strogatz_graph,
+    gen_wheel_graph,
 )
-from .graphs import CsrGraph, DiGraph, Graph, IndexedGraph
+from .graphs import CsrGraph, DiGraph, Graph, IndexedGraph, MultiGraph
 
 
 def _wrap_generated(
@@ -198,3 +209,141 @@ def karate_club_graph(
 ) -> Union[Graph, DiGraph, IndexedGraph, CsrGraph]:
     """Returns Zachary's Karate Club graph (34 nodes, 78 edges)."""
     return _wrap_generated(gen_karate_club_graph(), as_labelled, create_using)
+
+
+def hypercube_graph(
+    n: int,
+    as_labelled: bool = True,
+    create_using: Optional[Type[Any]] = None,
+) -> Union[Graph, DiGraph, IndexedGraph, CsrGraph]:
+    """Generates an ``n``-dimensional hypercube graph (``2**n`` nodes)."""
+    return _wrap_generated(gen_hypercube_graph(int(n)), as_labelled, create_using)
+
+
+def ladder_graph(
+    n: int,
+    as_labelled: bool = True,
+    create_using: Optional[Type[Any]] = None,
+) -> Union[Graph, DiGraph, IndexedGraph, CsrGraph]:
+    """Generates a ladder graph of length ``n`` (``2*n`` nodes)."""
+    return _wrap_generated(gen_ladder_graph(int(n)), as_labelled, create_using)
+
+
+def wheel_graph(
+    n: int,
+    as_labelled: bool = True,
+    create_using: Optional[Type[Any]] = None,
+) -> Union[Graph, DiGraph, IndexedGraph, CsrGraph]:
+    """Generates a wheel graph with ``n`` nodes."""
+    return _wrap_generated(gen_wheel_graph(int(n)), as_labelled, create_using)
+
+
+def barbell_graph(
+    m1: int,
+    m2: int,
+    as_labelled: bool = True,
+    create_using: Optional[Type[Any]] = None,
+) -> Union[Graph, DiGraph, IndexedGraph, CsrGraph]:
+    """Generates a barbell graph (two ``K_{m1}`` bells connected by a path of ``m2`` nodes)."""
+    return _wrap_generated(gen_barbell_graph(int(m1), int(m2)), as_labelled, create_using)
+
+
+def lollipop_graph(
+    m: int,
+    n: int,
+    as_labelled: bool = True,
+    create_using: Optional[Type[Any]] = None,
+) -> Union[Graph, DiGraph, IndexedGraph, CsrGraph]:
+    """Generates a lollipop graph (``K_m`` attached to a path of ``n`` nodes)."""
+    return _wrap_generated(gen_lollipop_graph(int(m), int(n)), as_labelled, create_using)
+
+
+def balanced_tree(
+    r: int,
+    h: int,
+    as_labelled: bool = True,
+    create_using: Optional[Type[Any]] = None,
+) -> Union[Graph, DiGraph, IndexedGraph, CsrGraph]:
+    """Generates a perfectly balanced ``r``-ary tree of height ``h``."""
+    return _wrap_generated(gen_balanced_tree(int(r), int(h)), as_labelled, create_using)
+
+
+def petersen_graph(
+    as_labelled: bool = True,
+    create_using: Optional[Type[Any]] = None,
+) -> Union[Graph, DiGraph, IndexedGraph, CsrGraph]:
+    """Generates the Petersen graph (10 nodes, 15 edges)."""
+    return _wrap_generated(gen_petersen_graph(), as_labelled, create_using)
+
+
+def configuration_model(
+    deg_sequence: Sequence[int],
+    seed: int = 42,
+    create_using: Optional[Type[Any]] = None,
+) -> Any:
+    """Generates a random multigraph matching ``deg_sequence``."""
+    native = gen_configuration_model([int(d) for d in deg_sequence], seed=seed)
+    cls = create_using if create_using is not None else MultiGraph
+    g = cls()
+    n = int(native.num_nodes)
+    labels = list(range(n))
+    if isinstance(g, MultiGraph):
+        g._native = native
+        g._id_to_label = labels
+        g._label_to_id = {i: i for i in labels}
+        g._free_ids = []
+        return g
+    for i in labels:
+        g.add_node(i)
+    for u, v, k, w in native.edges_with_keys():
+        if g.is_multigraph() if hasattr(g, "is_multigraph") else False:
+            g.add_edge(int(u), int(v), key=int(k), weight=w)
+        else:
+            g.add_edge(int(u), int(v), weight=w)
+    return g
+
+
+def expected_degree_graph(
+    w: Sequence[float],
+    seed: int = 42,
+    selfloops: bool = False,
+    as_labelled: bool = True,
+    create_using: Optional[Type[Any]] = None,
+) -> Union[Graph, DiGraph, IndexedGraph, CsrGraph]:
+    """Generates a Chung-Lu random graph with expected degrees ``w``."""
+    return _wrap_generated(
+        gen_expected_degree_graph([float(x) for x in w], seed=seed, selfloops=selfloops),
+        as_labelled,
+        create_using,
+    )
+
+
+def random_regular_graph(
+    d: int,
+    n: int,
+    seed: int = 42,
+    as_labelled: bool = True,
+    create_using: Optional[Type[Any]] = None,
+) -> Union[Graph, DiGraph, IndexedGraph, CsrGraph]:
+    """Generates a random ``d``-regular graph on ``n`` nodes."""
+    return _wrap_generated(
+        gen_random_regular_graph(int(d), int(n), seed=seed),
+        as_labelled,
+        create_using,
+    )
+
+
+def powerlaw_cluster_graph(
+    n: int,
+    m: int,
+    p: float,
+    seed: int = 42,
+    as_labelled: bool = True,
+    create_using: Optional[Type[Any]] = None,
+) -> Union[Graph, DiGraph, IndexedGraph, CsrGraph]:
+    """Generates a Holme-Kim powerlaw cluster graph."""
+    return _wrap_generated(
+        gen_powerlaw_cluster_graph(int(n), int(m), float(p), seed=seed),
+        as_labelled,
+        create_using,
+    )

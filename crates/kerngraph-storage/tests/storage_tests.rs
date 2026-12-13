@@ -2,11 +2,12 @@ use std::fs::OpenOptions;
 use std::io::Write;
 
 use kerngraph_core::algorithms::{bfs, connected_components};
-use kerngraph_core::{GraphView, MutableGraph, NodeId, PropertyValue};
+use kerngraph_core::{GraphView, MutableGraph, MutableMultiGraph, NodeId, PropertyValue};
 use kerngraph_storage::{
-    decode_snapshot, encode_csr_snapshot, export_csv, export_edgelist, export_graphml, export_json,
-    import_csv, import_edgelist, import_edgelist_labelled, import_graphml, import_json,
-    load_snapshot, replay_wal, save_csr, save_mutable, GraphTransaction, LoadedGraph,
+    decode_snapshot, encode_csr_snapshot, export_csv, export_edgelist, export_gexf, export_gml,
+    export_graphml, export_json, export_pajek, import_csv, import_edgelist,
+    import_edgelist_labelled, import_graphml, import_json, import_pajek, load_snapshot,
+    replay_wal, save_csr, save_multigraph, save_mutable, GraphTransaction, LoadedGraph,
     MmapCsrGraph, StorageError,
 };
 
@@ -220,4 +221,47 @@ fn native_edgelist_and_graphml_roundtrip() {
 
     let _ = std::fs::remove_file(&el_p);
     let _ = std::fs::remove_file(&xml_p);
+}
+
+#[test]
+fn multigraph_and_ext_formats_roundtrip() {
+    let mut mg = MutableMultiGraph::new(3, true).unwrap();
+    let k0 = mg.add_edge_with_key(NodeId(0), NodeId(1), None, Some(2.5)).unwrap();
+    let k1 = mg.add_edge_with_key(NodeId(0), NodeId(1), Some(5), Some(4.0)).unwrap();
+    assert_eq!(k0, 0);
+    assert_eq!(k1, 5);
+    assert_eq!(mg.edge_count(), 2);
+
+    let p_mg = tmp_path("multi.kg");
+    save_multigraph(&p_mg, &mg, "{\"multi\":true}", Some(b"[\"a\",\"b\",\"c\"]")).unwrap();
+    match load_snapshot(&p_mg).unwrap() {
+        LoadedGraph::Multi { graph, labels_blob, .. } => {
+            assert_eq!(graph.node_count(), 3);
+            assert_eq!(graph.edge_count(), 2);
+            assert_eq!(graph.edge_weight_key(NodeId(0), NodeId(1), 0), Some(2.5));
+            assert_eq!(graph.edge_weight_key(NodeId(0), NodeId(1), 5), Some(4.0));
+            assert!(labels_blob.is_some());
+        }
+        _ => panic!("expected Multi snapshot"),
+    }
+
+    let mut simple_g = MutableGraph::new(3, true).unwrap();
+    simple_g.add_edge(NodeId(0), NodeId(1), Some(2.5)).unwrap();
+    simple_g.add_edge(NodeId(1), NodeId(2), Some(4.0)).unwrap();
+    let gexf_p = tmp_path("out.gexf");
+    let gml_p = tmp_path("out.gml");
+    let net_p = tmp_path("out.net");
+    let lbls = vec!["a".into(), "b".into(), "c".into()];
+    export_gexf(&simple_g, &gexf_p, Some(&lbls)).unwrap();
+    export_gml(&simple_g, &gml_p, Some(&lbls)).unwrap();
+    export_pajek(&simple_g, &net_p, Some(&lbls)).unwrap();
+    let (pajek_g, pajek_lbls) = import_pajek(&net_p).unwrap();
+    assert_eq!(pajek_g.node_count(), 3);
+    assert_eq!(pajek_g.edge_count(), 2);
+    assert_eq!(pajek_lbls, lbls);
+
+    let _ = std::fs::remove_file(&p_mg);
+    let _ = std::fs::remove_file(&gexf_p);
+    let _ = std::fs::remove_file(&gml_p);
+    let _ = std::fs::remove_file(&net_p);
 }

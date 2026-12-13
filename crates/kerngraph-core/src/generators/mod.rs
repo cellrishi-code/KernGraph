@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use crate::error::{GraphError, Result};
 use crate::node::NodeId;
-use crate::storage::{GraphView, MutableGraph};
+use crate::storage::{GraphView, MutableGraph, MutableMultiGraph};
 
 /// Fast deterministic SplitMix64 PRNG so generators require zero external RNG dependencies.
 #[derive(Clone, Debug)]
@@ -379,6 +379,380 @@ pub fn karate_club_graph() -> Result<MutableGraph> {
     let mut g = MutableGraph::new(34, false)?;
     for &(u, v) in &EDGES {
         add_edge_pair(&mut g, u, v)?;
+    }
+    Ok(g)
+}
+
+/// Generates an `n`-dimensional hypercube graph (`2^n` nodes).
+pub fn hypercube_graph(n: usize) -> Result<MutableGraph> {
+    if n >= 31 {
+        return Err(GraphError::NodeCapacityExceeded(usize::MAX));
+    }
+    let num_nodes = 1usize << n;
+    let mut g = MutableGraph::new(num_nodes, false)?;
+    for u in 0..num_nodes {
+        for bit in 0..n {
+            let v = u ^ (1usize << bit);
+            if u < v {
+                add_edge_pair(&mut g, u, v)?;
+            }
+        }
+    }
+    Ok(g)
+}
+
+/// Generates a ladder graph of length `n` (`2 * n` nodes).
+pub fn ladder_graph(n: usize) -> Result<MutableGraph> {
+    let mut g = MutableGraph::new(2 * n, false)?;
+    if n == 0 {
+        return Ok(g);
+    }
+    for i in 0..(n - 1) {
+        add_edge_pair(&mut g, i, i + 1)?;
+        add_edge_pair(&mut g, n + i, n + i + 1)?;
+    }
+    for i in 0..n {
+        add_edge_pair(&mut g, i, n + i)?;
+    }
+    Ok(g)
+}
+
+/// Generates a wheel graph with `n` nodes (hub `0` connected to cycle `1..n`).
+pub fn wheel_graph(n: usize) -> Result<MutableGraph> {
+    let mut g = MutableGraph::new(n, false)?;
+    if n <= 1 {
+        return Ok(g);
+    }
+    for i in 1..n {
+        add_edge_pair(&mut g, 0, i)?;
+    }
+    if n >= 3 {
+        for i in 1..(n - 1) {
+            add_edge_pair(&mut g, i, i + 1)?;
+        }
+        if n > 3 {
+            add_edge_pair(&mut g, n - 1, 1)?;
+        }
+    }
+    Ok(g)
+}
+
+/// Generates a barbell graph: two `K_{m1}` bells connected by a path of `m2` internal nodes.
+pub fn barbell_graph(m1: usize, m2: usize) -> Result<MutableGraph> {
+    if m1 < 2 {
+        return Err(GraphError::PropertyError(
+            "barbell_graph requires m1 >= 2".into(),
+        ));
+    }
+    let total = 2 * m1 + m2;
+    let mut g = MutableGraph::new(total, false)?;
+    // Left bell 0..m1
+    for i in 0..m1 {
+        for j in (i + 1)..m1 {
+            add_edge_pair(&mut g, i, j)?;
+        }
+    }
+    // Right bell (m1 + m2)..total
+    let r_start = m1 + m2;
+    for i in r_start..total {
+        for j in (i + 1)..total {
+            add_edge_pair(&mut g, i, j)?;
+        }
+    }
+    // Bridge from m1 - 1 through m1..(m1 + m2) to r_start
+    if m2 == 0 {
+        add_edge_pair(&mut g, m1 - 1, r_start)?;
+    } else {
+        add_edge_pair(&mut g, m1 - 1, m1)?;
+        for i in m1..(m1 + m2 - 1) {
+            add_edge_pair(&mut g, i, i + 1)?;
+        }
+        add_edge_pair(&mut g, m1 + m2 - 1, r_start)?;
+    }
+    Ok(g)
+}
+
+/// Generates a lollipop graph: `K_m` attached to a path of `n` nodes.
+pub fn lollipop_graph(m: usize, n: usize) -> Result<MutableGraph> {
+    if m < 2 {
+        return Err(GraphError::PropertyError(
+            "lollipop_graph requires m >= 2".into(),
+        ));
+    }
+    let mut g = MutableGraph::new(m + n, false)?;
+    for i in 0..m {
+        for j in (i + 1)..m {
+            add_edge_pair(&mut g, i, j)?;
+        }
+    }
+    if n > 0 {
+        add_edge_pair(&mut g, m - 1, m)?;
+        for i in m..(m + n - 1) {
+            add_edge_pair(&mut g, i, i + 1)?;
+        }
+    }
+    Ok(g)
+}
+
+/// Generates a perfectly balanced `r`-ary tree of height `h`.
+pub fn balanced_tree(r: usize, h: usize) -> Result<MutableGraph> {
+    let mut num_nodes = 1usize;
+    let mut level_count = 1usize;
+    for _ in 0..h {
+        level_count = level_count
+            .checked_mul(r)
+            .ok_or(GraphError::NodeCapacityExceeded(usize::MAX))?;
+        num_nodes = num_nodes
+            .checked_add(level_count)
+            .ok_or(GraphError::NodeCapacityExceeded(usize::MAX))?;
+    }
+    let mut g = MutableGraph::new(num_nodes, false)?;
+    if r == 0 || h == 0 {
+        return Ok(g);
+    }
+    let mut next_child = 1usize;
+    let mut parent = 0usize;
+    while next_child < num_nodes {
+        for _ in 0..r {
+            if next_child >= num_nodes {
+                break;
+            }
+            add_edge_pair(&mut g, parent, next_child)?;
+            next_child += 1;
+        }
+        parent += 1;
+    }
+    Ok(g)
+}
+
+/// Generates the Petersen graph (10 nodes, 15 edges).
+pub fn petersen_graph() -> Result<MutableGraph> {
+    let mut g = MutableGraph::new(10, false)?;
+    for i in 0..5 {
+        add_edge_pair(&mut g, i, (i + 1) % 5)?;
+        add_edge_pair(&mut g, i, i + 5)?;
+        add_edge_pair(&mut g, i + 5, 5 + ((i + 2) % 5))?;
+    }
+    Ok(g)
+}
+
+/// Generates a random multigraph matching the given `deg_sequence` (Configuration Model).
+pub fn configuration_model(deg_sequence: &[usize], seed: u64) -> Result<MutableMultiGraph> {
+    let sum: usize = deg_sequence.iter().sum();
+    if sum % 2 != 0 {
+        return Err(GraphError::PropertyError(
+            "configuration_model requires sum of degrees to be even".into(),
+        ));
+    }
+    let n = deg_sequence.len();
+    let mut mg = MutableMultiGraph::new(n, false)?;
+    let mut stubs: Vec<usize> = Vec::with_capacity(sum);
+    for (u, &d) in deg_sequence.iter().enumerate() {
+        for _ in 0..d {
+            stubs.push(u);
+        }
+    }
+    let mut rng = FastRng::new(seed);
+    for i in (1..stubs.len()).rev() {
+        let j = rng.gen_range(i + 1);
+        stubs.swap(i, j);
+    }
+    for pair in stubs.chunks_exact(2) {
+        mg.add_edge_with_key(
+            NodeId(pair[0] as u32),
+            NodeId(pair[1] as u32),
+            None,
+            None,
+        )?;
+    }
+    Ok(mg)
+}
+
+/// Generates a Chung-Lu random graph with expected degrees `weights`.
+pub fn expected_degree_graph(
+    weights: &[f64],
+    seed: u64,
+    selfloops: bool,
+) -> Result<MutableGraph> {
+    let n = weights.len();
+    let mut g = MutableGraph::new(n, false)?;
+    let s: f64 = weights.iter().copied().sum();
+    if s <= 0.0 || n == 0 {
+        return Ok(g);
+    }
+    let mut rng = FastRng::new(seed);
+    for u in 0..n {
+        let start_v = if selfloops { u } else { u + 1 };
+        for v in start_v..n {
+            let p = ((weights[u] * weights[v]) / s).clamp(0.0, 1.0);
+            if p == 1.0 || (p > 0.0 && rng.next_f64() < p) {
+                add_edge_pair(&mut g, u, v)?;
+            }
+        }
+    }
+    Ok(g)
+}
+
+/// Generates a simple random `d`-regular graph on `n` nodes.
+pub fn random_regular_graph(d: usize, n: usize, seed: u64) -> Result<MutableGraph> {
+    if (n * d) % 2 != 0 {
+        return Err(GraphError::PropertyError(
+            "n * d must be even for random_regular_graph".into(),
+        ));
+    }
+    if n > 0 && d >= n {
+        return Err(GraphError::PropertyError(
+            "random_regular_graph requires d < n".into(),
+        ));
+    }
+    if d == 0 || n == 0 {
+        return MutableGraph::new(n, false);
+    }
+    let mut rng = FastRng::new(seed);
+    for _attempt in 0..1024 {
+        let mut stubs: Vec<usize> = Vec::with_capacity(n * d);
+        for u in 0..n {
+            for _ in 0..d {
+                stubs.push(u);
+            }
+        }
+        let mut g = MutableGraph::new(n, false)?;
+        let mut edges: HashSet<(usize, usize)> = HashSet::with_capacity((n * d) / 2);
+        let mut failed = false;
+        while !stubs.is_empty() {
+            // Check if any valid non-loop, non-duplicate pair remains
+            let i = rng.gen_range(stubs.len());
+            let mut j = rng.gen_range(stubs.len());
+            let mut tries = 0usize;
+            while tries < 32 {
+                if i != j {
+                    let u = stubs[i];
+                    let v = stubs[j];
+                    if u != v {
+                        let ek = if u < v { (u, v) } else { (v, u) };
+                        if !edges.contains(&ek) {
+                            break;
+                        }
+                    }
+                }
+                j = rng.gen_range(stubs.len());
+                tries += 1;
+            }
+            let u = stubs[i];
+            let v = stubs[j];
+            let ek = if u < v { (u, v) } else { (v, u) };
+            if i == j || u == v || edges.contains(&ek) {
+                // Full scan check for remaining stubs
+                let mut found_pair = None;
+                'outer: for a in 0..stubs.len() {
+                    for b in (a + 1)..stubs.len() {
+                        let ua = stubs[a];
+                        let vb = stubs[b];
+                        if ua != vb {
+                            let cand = if ua < vb { (ua, vb) } else { (vb, ua) };
+                            if !edges.contains(&cand) {
+                                found_pair = Some((a, b, cand));
+                                break 'outer;
+                            }
+                        }
+                    }
+                }
+                if let Some((a, b, cand)) = found_pair {
+                    edges.insert(cand);
+                    add_edge_pair(&mut g, cand.0, cand.1)?;
+                    let hi = a.max(b);
+                    let lo = a.min(b);
+                    stubs.swap_remove(hi);
+                    stubs.swap_remove(lo);
+                    continue;
+                } else {
+                    failed = true;
+                    break;
+                }
+            }
+            edges.insert(ek);
+            add_edge_pair(&mut g, ek.0, ek.1)?;
+            let hi = i.max(j);
+            let lo = i.min(j);
+            stubs.swap_remove(hi);
+            stubs.swap_remove(lo);
+        }
+        if !failed {
+            return Ok(g);
+        }
+    }
+    Err(GraphError::PropertyError(
+        "Failed to sample simple regular graph after max restarts".into(),
+    ))
+}
+
+/// Generates a Holme-Kim powerlaw cluster graph (`n` nodes, `m` edges/step, triad probability `p`).
+pub fn powerlaw_cluster_graph(n: usize, m: usize, p: f64, seed: u64) -> Result<MutableGraph> {
+    if m < 1 || n < m {
+        return Err(GraphError::PropertyError(
+            "powerlaw_cluster_graph requires 1 <= m <= n".into(),
+        ));
+    }
+    if !(0.0..=1.0).contains(&p) {
+        return Err(GraphError::PropertyError(
+            "powerlaw_cluster_graph requires 0.0 <= p <= 1.0".into(),
+        ));
+    }
+    let mut g = MutableGraph::new(n, false)?;
+    let mut repeated: Vec<usize> = Vec::with_capacity(2 * n * m);
+    let mut rng = FastRng::new(seed);
+
+    for source in m..n {
+        let mut targets: Vec<usize> = Vec::with_capacity(m);
+        let mut chosen: HashSet<usize> = HashSet::with_capacity(m);
+
+        // First preferential-attachment target
+        while targets.is_empty() {
+            let cand = if repeated.is_empty() {
+                rng.gen_range(source)
+            } else {
+                repeated[rng.gen_range(repeated.len())]
+            };
+            if chosen.insert(cand) {
+                targets.push(cand);
+            }
+        }
+
+        while targets.len() < m {
+            let last = *targets.last().unwrap();
+            let mut added = false;
+            if rng.next_f64() < p {
+                let mut nbrs: Vec<usize> = Vec::new();
+                g.visit_out_neighbors(NodeId(last as u32), |nbr, _| {
+                    let ni = nbr.as_usize();
+                    if ni != source && !chosen.contains(&ni) {
+                        nbrs.push(ni);
+                    }
+                });
+                if !nbrs.is_empty() {
+                    let tri = nbrs[rng.gen_range(nbrs.len())];
+                    chosen.insert(tri);
+                    targets.push(tri);
+                    added = true;
+                }
+            }
+            if !added {
+                let cand = if repeated.is_empty() {
+                    rng.gen_range(source)
+                } else {
+                    repeated[rng.gen_range(repeated.len())]
+                };
+                if chosen.insert(cand) {
+                    targets.push(cand);
+                }
+            }
+        }
+
+        for t in targets {
+            add_edge_pair(&mut g, source, t)?;
+            repeated.push(source);
+            repeated.push(t);
+        }
     }
     Ok(g)
 }

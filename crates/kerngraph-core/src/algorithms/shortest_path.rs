@@ -1047,3 +1047,238 @@ pub fn all_simple_paths<G: GraphView>(
 
     Ok(paths)
 }
+
+/// Checks if the graph contains any negative-weight cycle anywhere (even if disconnected).
+pub fn negative_edge_cycle<G: GraphView>(graph: &G) -> bool {
+    let n = graph.node_capacity();
+    let active_count = graph.node_count();
+    if active_count == 0 {
+        return false;
+    }
+    let mut dist = vec![0.0f64; n];
+    for _ in 0..active_count.saturating_sub(1) {
+        let mut changed = false;
+        for u_idx in 0..n {
+            let u = NodeId(u_idx as u32);
+            if !graph.has_node(u) {
+                continue;
+            }
+            let d_u = dist[u_idx];
+            graph.visit_out_neighbors(u, |v, w| {
+                let vi = v.as_usize();
+                let alt = d_u + w;
+                if alt < dist[vi] - 1e-12 {
+                    dist[vi] = alt;
+                    changed = true;
+                }
+            });
+        }
+        if !changed {
+            return false;
+        }
+    }
+
+    for u_idx in 0..n {
+        let u = NodeId(u_idx as u32);
+        if !graph.has_node(u) {
+            continue;
+        }
+        let d_u = dist[u_idx];
+        let mut neg = false;
+        graph.visit_out_neighbors(u, |v, w| {
+            if d_u + w < dist[v.as_usize()] - 1e-12 {
+                neg = true;
+            }
+        });
+        if neg {
+            return true;
+        }
+    }
+    false
+}
+
+/// Computes all-pairs shortest path lengths via Floyd-Warshall (supports negative weights).
+///
+/// Returns `Err(GraphError::NegativeCycle)` if a negative-weight cycle exists.
+pub fn floyd_warshall<G: GraphView>(graph: &G) -> Result<Vec<Vec<f64>>> {
+    let n = graph.node_capacity();
+    let mut dist = vec![vec![f64::INFINITY; n]; n];
+    for i in 0..n {
+        let u = NodeId(i as u32);
+        if !graph.has_node(u) {
+            continue;
+        }
+        dist[i][i] = 0.0;
+        graph.visit_out_neighbors(u, |v, w| {
+            let vi = v.as_usize();
+            if w < dist[i][vi] {
+                dist[i][vi] = w;
+            }
+        });
+    }
+
+    let active: Vec<usize> = (0..n).filter(|&i| graph.has_node(NodeId(i as u32))).collect();
+    for &k in &active {
+        for &i in &active {
+            let dik = dist[i][k];
+            if dik.is_infinite() {
+                continue;
+            }
+            for &j in &active {
+                let dkj = dist[k][j];
+                if dkj.is_infinite() {
+                    continue;
+                }
+                let alt = dik + dkj;
+                if alt < dist[i][j] {
+                    dist[i][j] = alt;
+                }
+            }
+        }
+    }
+
+    for &i in &active {
+        if dist[i][i] < -1e-12 {
+            return Err(GraphError::NegativeCycle);
+        }
+    }
+    Ok(dist)
+}
+
+/// Enumerates all shortest paths from `source` to `target`.
+pub fn all_shortest_paths<G: GraphView>(
+    graph: &G,
+    source: NodeId,
+    target: NodeId,
+    weighted: bool,
+) -> Result<Vec<Vec<NodeId>>> {
+    if !graph.has_node(source) {
+        return Err(GraphError::NodeNotFound(source));
+    }
+    if !graph.has_node(target) {
+        return Err(GraphError::NodeNotFound(target));
+    }
+    if source == target {
+        return Ok(vec![vec![source]]);
+    }
+
+    let n = graph.node_capacity();
+    let mut dist = vec![f64::INFINITY; n];
+    let mut preds: Vec<Vec<NodeId>> = vec![Vec::new(); n];
+    dist[source.as_usize()] = 0.0;
+
+    if !weighted {
+        let mut queue = VecDeque::new();
+        queue.push_back(source);
+        while let Some(u) = queue.pop_front() {
+            let du = dist[u.as_usize()];
+            if du >= dist[target.as_usize()] {
+                continue;
+            }
+            graph.visit_out_neighbors(u, |v, _| {
+                let vi = v.as_usize();
+                let alt = du + 1.0;
+                if alt < dist[vi] {
+                    dist[vi] = alt;
+                    preds[vi].clear();
+                    preds[vi].push(u);
+                    queue.push_back(v);
+                } else if (alt - dist[vi]).abs() <= 1e-12 && !preds[vi].contains(&u) {
+                    preds[vi].push(u);
+                }
+            });
+        }
+    } else {
+        let mut heap = BinaryHeap::new();
+        let mut settled = vec![false; n];
+        heap.push(HeapState {
+            dist: 0.0,
+            node: source,
+        });
+        while let Some(HeapState { dist: du, node: u }) = heap.pop() {
+            let ui = u.as_usize();
+            if settled[ui] {
+                continue;
+            }
+            settled[ui] = true;
+            if du > dist[target.as_usize()] + 1e-12 {
+                break;
+            }
+            graph.visit_out_neighbors(u, |v, w| {
+                let vi = v.as_usize();
+                let alt = du + w.max(0.0);
+                if alt + 1e-12 < dist[vi] {
+                    dist[vi] = alt;
+                    preds[vi].clear();
+                    preds[vi].push(u);
+                    heap.push(HeapState { dist: alt, node: v });
+                } else if (alt - dist[vi]).abs() <= 1e-12 && !preds[vi].contains(&u) {
+                    preds[vi].push(u);
+                }
+            });
+        }
+    }
+
+    if dist[target.as_usize()].is_infinite() {
+        return Ok(Vec::new());
+    }
+
+    fn backtrack(
+        cur: NodeId,
+        source: NodeId,
+        preds: &[Vec<NodeId>],
+        buf: &mut Vec<NodeId>,
+        out: &mut Vec<Vec<NodeId>>,
+    ) {
+        buf.push(cur);
+        if cur == source {
+            let mut path = buf.clone();
+            path.reverse();
+            out.push(path);
+        } else {
+            for &p in &preds[cur.as_usize()] {
+                backtrack(p, source, preds, buf, out);
+            }
+        }
+        buf.pop();
+    }
+
+    let mut out = Vec::new();
+    let mut buf = Vec::new();
+    backtrack(target, source, &preds, &mut buf, &mut out);
+    Ok(out)
+}
+
+/// Computes the graph center (active nodes whose eccentricity equals the radius).
+pub fn center<G: GraphView>(graph: &G, parallel: bool, workers: Option<usize>) -> Vec<NodeId> {
+    let ecc = eccentricities(graph, parallel, workers);
+    let active: Vec<usize> = (0..graph.node_capacity())
+        .filter(|&i| graph.has_node(NodeId(i as u32)))
+        .collect();
+    if active.is_empty() {
+        return Vec::new();
+    }
+    let min_e = active.iter().map(|&i| ecc[i]).min().unwrap_or(0);
+    active
+        .into_iter()
+        .filter(|&i| ecc[i] == min_e)
+        .map(|i| NodeId(i as u32))
+        .collect()
+}
+
+/// Computes the graph periphery (active nodes whose eccentricity equals the diameter).
+pub fn periphery<G: GraphView>(graph: &G, parallel: bool, workers: Option<usize>) -> Vec<NodeId> {
+    let ecc = eccentricities(graph, parallel, workers);
+    let active: Vec<usize> = (0..graph.node_capacity())
+        .filter(|&i| graph.has_node(NodeId(i as u32)))
+        .collect();
+    if active.is_empty() {
+        return Vec::new();
+    }
+    let max_e = active.iter().map(|&i| ecc[i]).max().unwrap_or(0);
+    active
+        .into_iter()
+        .filter(|&i| ecc[i] == max_e)
+        .map(|i| NodeId(i as u32))
+        .collect()
+}
