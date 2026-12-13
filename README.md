@@ -8,16 +8,57 @@
 
 <p align="center">
   <a href="https://github.com/cellrishi-code/KernGraph/actions/workflows/ci.yml"><img src="https://github.com/cellrishi-code/KernGraph/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="https://pypi.org/project/kerngraph/"><img src="https://img.shields.io/badge/version-0.2.0-blueviolet" alt="Version 0.2.0"></a>
+  <a href="https://pypi.org/project/kerngraph/"><img src="https://img.shields.io/badge/version-0.3.0-blueviolet" alt="Version 0.3.0"></a>
   <a href="https://pypi.org/project/kerngraph/"><img src="https://img.shields.io/badge/python-3.10%20|%203.11%20|%203.12%20|%203.13%20|%203.14-blue" alt="Python versions"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/engine-Rust%20%2B%20PyO3-orange" alt="Engine: Rust + PyO3">
 </p>
 
-**KernGraph v0.2.0** is a high-performance, memory-efficient graph analytics library for Python. It gives you a familiar NetworkX-inspired API (`Graph`, `DiGraph`, views, functional algorithms, link prediction, generators, GraphML/EdgeList, and Pandas/SciPy interop) backed by compact Compressed Sparse Row (CSR) storage, parallel Rayon execution, declarative Rust queries, and zero-copy memory mapping (`MmapGraph`).
+**KernGraph v0.3.0** is a high-performance, memory-efficient graph analytics library for Python. It gives you a familiar NetworkX-inspired API (`Graph`, `DiGraph`, views, functional algorithms, link prediction, generators, GraphML/EdgeList, and Pandas/SciPy interop) backed by compact Compressed Sparse Row (CSR) storage, parallel Rayon execution, declarative Rust queries, and zero-copy memory mapping (`MmapGraph`).
 
 ---
 
+## What's New in v0.3.0
+
+Version 0.3.0 expands KernGraph's Python ergonomics, interoperability, persistence, and visualization while keeping graph storage and computation in Rust.
+
+- **More natural Python graph workflows:** live node/edge attribute proxies, richer graph constructors, graph metadata, and improved NetworkX-style behavior.
+- **Richer persistence:** labelled graph snapshots preserve node labels and attributes across save/load, including memory-mapped loading and conversion back to labelled graphs.
+- **Broader data interoperability:** import and export edge lists through Pandas, Polars, and Apache Arrow, in addition to SciPy sparse arrays.
+- **More shortest-path tools:** Bellman–Ford for graphs with negative edge weights (when no reachable negative cycle invalidates shortest paths) and all-pairs shortest-path lengths.
+- **Faster numerical access:** NumPy-compatible results can use writable buffers, reducing avoidable conversion overhead.
+- **Stronger typing:** public `GraphProtocol` plus extension-module type stubs improve static analysis and editor support.
+- **More useful visualization:** the HTML explorer supports node search, hover tooltips, selection, neighborhood highlighting, pan/zoom, and directed-edge indicators.
+
+### v0.3.0 interoperability example
+
+```python
+import kerngraph as kg
+
+G = kg.DiGraph(project="network-analysis")
+G.add_edge("alice", "bob", weight=2.5, relation="mentor")
+G.nodes["alice"]["role"] = "engineer"  # live attribute view
+
+# Pandas edge-list interchange
+edges = kg.to_pandas_edgelist(G)
+G_from_pandas = kg.from_pandas_edgelist(
+    edges, edge_attr="weight", create_using=kg.DiGraph
+)
+
+# Optional integrations: install polars or pyarrow to use their adapters
+# polars_df = kg.to_polars_edgelist(G)
+# arrow_table = kg.to_arrow_edgelist(G)
+
+# Label- and attribute-preserving persistence
+G.save("network.kg")
+loaded = kg.load("network.kg")
+print(loaded.nodes["alice"]["role"])
+
+# Typed graph interface
+assert isinstance(loaded, kg.GraphProtocol)
+```
+
+---
 ## Installation
 
 ### Standard Install (`pip`)
