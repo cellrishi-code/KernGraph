@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.3.0
+
+### Python API & NetworkX Compatibility
+- Improved NetworkX-style graph construction, graph metadata, and live node/edge attribute views, including mutable attribute proxies and edge lookup behavior.
+- Added or exposed `GraphProtocol` and extension-module type stubs for improved static typing and editor support.
+- Expanded shortest-path APIs with Bellman–Ford and all-pairs shortest-path lengths.
+
+### Persistence & Interoperability
+- Improved labelled graph persistence so node labels and graph data can be restored from snapshots, including memory-mapped loading and conversion to labelled graphs.
+- Added Polars and Apache Arrow edge-list adapters alongside the existing Pandas and SciPy sparse interoperability.
+- Improved NumPy result buffers for writable array access with less avoidable copying.
+
+### Visualization
+- Enhanced the standalone HTML graph explorer with node search, hover tooltips, selection, neighborhood highlighting, improved pan/zoom interactions, and directed-edge rendering.
+
+---
 ## 0.2.0
 
 ### Packaging, Distribution & Documentation
