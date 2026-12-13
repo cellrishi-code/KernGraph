@@ -9,7 +9,7 @@
 <p align="center">
   <a href="https://github.com/cellrishi-code/KernGraph/actions/workflows/ci.yml"><img src="https://github.com/cellrishi-code/KernGraph/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://pypi.org/project/kerngraph/"><img src="https://img.shields.io/badge/version-0.3.0-blueviolet" alt="Version 0.3.0"></a>
-  <a href="https://pypi.org/project/kerngraph/"><img src="https://img.shields.io/badge/python-3.10%20|%203.11%20|%203.12%20|%203.13%20|%203.14-blue" alt="Python versions"></a>
+  <a href="https://pypi.org/project/kerngraph/"><img src="https://img.shields.io/badge/python-3.10%20|%203.12%20|%203.13%20|%203.14-blue" alt="Python versions"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/engine-Rust%20%2B%20PyO3-orange" alt="Engine: Rust + PyO3">
 </p>
@@ -276,6 +276,25 @@ KernGraph separates the pure-Rust computation and storage subsystems from Python
 - **`kerngraph-python`**: PyO3 bindings releasing the GIL (`py.detach`) for construction, I/O, queries, layouts, and analytics.
 
 See [docs/architecture.md](docs/architecture.md) and [docs/algorithms.md](docs/algorithms.md) for detailed internals.
+
+---
+
+## Continuous Integration
+
+<badge pill color="success">Passing</badge>
+
+The GitHub Actions CI workflow runs automatically on pushes to `main` and on pull requests. The current pipeline validates the Rust core and builds and tests the Python package across a cross-platform matrix.
+
+| CI job | Coverage |
+| :--- | :--- |
+| Rust | Stable Rust toolchain; `cargo test --workspace --exclude kerngraph-python` |
+| Python package | Python 3.10, 3.12, 3.13, and 3.14 |
+| Operating systems | Ubuntu, Windows, and macOS |
+| Wheel validation | Builds a release wheel, installs it, and verifies the installed package and native Rust extension |
+| Functional checks | Graph construction, traversal, connected components, CSR operations, and NetworkX interoperability |
+| Test suite and examples | Runs the Python test suite, quickstart, and NetworkX workflow examples |
+
+The CI badge at the top of this README links to the workflow and reflects its latest GitHub Actions status. See the [workflow definition](.github/workflows/ci.yml) or [all CI runs](https://github.com/cellrishi-code/KernGraph/actions/workflows/ci.yml).
 
 ---
 
