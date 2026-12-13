@@ -11,7 +11,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test --workspace --exclude kerngraph-python
+      - uses: Swatinem/rust-cache@v2
+      - name: Run Rust workspace tests
+        run: cargo test --workspace --exclude kerngraph-python
 
   python:
     runs-on: ${{ matrix.os }}
@@ -22,13 +24,68 @@ jobs:
         python-version: ["3.10", "3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - uses: dtolnay/rust-toolchain@stable
-      - run: python -m pip install --upgrade pip
-      - run: pip install maturin pytest psutil numpy networkx scipy
-      - run: maturin develop --release
-      - run: pytest -v
-      - run: python examples/quickstart.py
-      - run: python examples/networkx_workflow.py
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: python-${{ matrix.python-version }}
+      - name: Upgrade pip
+        run: python -m pip install --upgrade pip
+      - name: Install build and test dependencies
+        run: python -m pip install maturin pytest psutil numpy networkx scipy pandas
+      - name: Build release wheel
+        run: python -m maturin build --release --out dist
+      - name: Install generated wheel
+        shell: python
+        run: |
+          import glob
+          import subprocess
+          import sys
+
+          wheels = sorted(glob.glob("dist/*.whl"))
+          if not wheels:
+              raise RuntimeError("No Python wheel was generated in dist/")
+          print("Installing wheel:", wheels)
+          subprocess.check_call(
+              [sys.executable, "-m", "pip", "install", "--force-reinstall", "--no-deps", *wheels]
+          )
+      - name: Verify installed package and Rust extension
+        shell: python
+        run: |
+          from pathlib import Path
+          import kerngraph as kg
+          import kerngraph._kerngraph as native
+
+          pkg_path = Path(kg.__file__).resolve()
+          ext_path = Path(native.__file__).resolve()
+          repo_python = (Path.cwd() / "python").resolve()
+          assert repo_python not in pkg_path.parents, f"Imported local source instead of installed wheel: {pkg_path}"
+          assert ext_path.is_file(), f"Native extension missing: {ext_path}"
+          print("Verified kerngraph package:", pkg_path)
+          print("Verified native extension:", ext_path)
+
+          g = kg.Graph()
+          g.add_node("alice", role="engineer")
+          g.add_edges_from([("alice", "bob", 1.5), ("bob", "carol", 2.0)])
+          assert g.num_nodes == 3 and g.num_edges == 2
+          assert g.degree("bob") == 2
+          assert set(g.neighbors("bob")) == {"alice", "carol"}
+          assert len(kg.connected_components(g)) == 1
+          assert list(kg.bfs_edges(g, "alice")) == [("alice", "bob"), ("bob", "carol")]
+
+          idx = kg.IndexedGraph(num_nodes=4, directed=False)
+          idx.add_edges_from([(0, 1), (1, 2), (2, 3)])
+          csr = idx.to_csr()
+          assert len(csr.connected_components()) == 1
+
+          nx_g = kg.compat.to_networkx(g)
+          back = kg.compat.from_networkx(nx_g)
+          assert back.num_nodes == 3 and back.num_edges == 2
+      - name: Run Python test suite
+        run: python -m pytest -v
+      - name: Run quickstart example
+        run: python examples/quickstart.py
+      - name: Run NetworkX workflow example
+        run: python examples/networkx_workflow.py
