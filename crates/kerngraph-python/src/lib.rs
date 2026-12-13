@@ -1086,11 +1086,15 @@ fn load_snapshot_native(
         let mm = py
             .detach(|| MmapCsrGraph::open(&path, verify_checksum))
             .map_err(storage_err_to_py)?;
+        let labels_py = match mm.labels_blob() {
+            Some(blob) => PyBytes::new(py, blob).into_any().unbind(),
+            None => py.None(),
+        };
         let py_obj = Py::new(py, NativeMmapGraph { inner: mm })?;
         result.set_item("kind", "mmap")?;
         result.set_item("graph", py_obj)?;
         result.set_item("metadata", "{}")?;
-        result.set_item("labels_blob", py.None())?;
+        result.set_item("labels_blob", labels_py)?;
         return Ok(result.unbind());
     }
 

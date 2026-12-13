@@ -87,6 +87,7 @@ def prepare_visualization_data(
             "y": lay["y"],
             "node_sizes": [float(s) for s in sizes],
             "edges": superedges[:max_edges],
+            "directed": bool(graph.directed),
             "is_sampled": False,
             "is_aggregated": True,
             "original_node_count": graph.num_nodes,
@@ -123,6 +124,7 @@ def prepare_visualization_data(
             "y": lay["y"],
             "node_sizes": prep["node_weights"],
             "edges": [(id_map[u], id_map[v], w) for (u, v, w) in prep["edges"] if u in id_map and v in id_map],
+            "directed": bool(graph.directed),
             "is_sampled": True,
             "is_aggregated": False,
             "original_node_count": prep["original_node_count"],
@@ -146,6 +148,7 @@ def prepare_visualization_data(
         "y": lay["y"],
         "node_sizes": [float(max(1, native.out_degree(u))) for u in orig_nodes],
         "edges": dense_edges,
+        "directed": bool(graph.directed),
         "is_sampled": False,
         "is_aggregated": False,
         "original_node_count": graph.num_nodes,
@@ -163,6 +166,7 @@ def _render_html(data: Dict[str, Any], title: str = "KernGraph Visualization") -
             "sizes": data["node_sizes"],
             "edges": [[u, v] for (u, v, _) in data["edges"]],
             "meta": {
+                "directed": bool(data.get("directed", False)),
                 "is_sampled": data["is_sampled"],
                 "is_aggregated": data["is_aggregated"],
                 "original_nodes": data["original_node_count"],
@@ -180,49 +184,167 @@ def _render_html(data: Dict[str, Any], title: str = "KernGraph Visualization") -
 <meta charset="utf-8" />
 <title>{safe_title}</title>
 <style>
-  body {{ margin: 0; font-family: system-ui, sans-serif; background: #0f172a; color: #e2e8f0; overflow: hidden; }}
-  #hud {{ position: fixed; top: 12px; left: 12px; background: rgba(15,23,42,0.88); border: 1px solid #334155;
-         border-radius: 8px; padding: 10px 14px; font-size: 13px; line-height: 1.5; z-index: 10; }}
+  body {{ margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #e2e8f0; overflow: hidden; }}
+  #hud {{ position: fixed; top: 12px; left: 12px; background: rgba(15,23,42,0.92); border: 1px solid #334155;
+         border-radius: 10px; padding: 10px 14px; font-size: 13px; line-height: 1.5; z-index: 10; backdrop-filter: blur(6px); max-width: 340px; }}
+  #controls {{ margin-top: 8px; display: flex; gap: 6px; }}
+  #search {{ flex: 1; background: #1e293b; color: #f8fafc; border: 1px solid #475569; border-radius: 6px; padding: 4px 8px; font-size: 12px; }}
+  #reset {{ background: #1e293b; color: #cbd5e1; border: 1px solid #475569; border-radius: 6px; padding: 4px 8px; font-size: 12px; cursor: pointer; }}
+  #reset:hover {{ background: #334155; }}
+  #tooltip {{ position: fixed; pointer-events: none; display: none; background: rgba(2,6,23,0.92); color: #f8fafc;
+              border: 1px solid #38bdf8; border-radius: 6px; padding: 6px 9px; font-size: 12px; z-index: 20; white-space: nowrap; }}
   canvas {{ display: block; width: 100vw; height: 100vh; cursor: grab; }}
+  canvas.dragging {{ cursor: grabbing; }}
 </style>
 </head>
 <body>
-<div id="hud"></div>
+<div id="hud">
+  <div id="summary"></div>
+  <div id="controls">
+    <input id="search" type="text" placeholder="Search node label..." />
+    <button id="reset" type="button">Reset</button>
+  </div>
+</div>
+<div id="tooltip"></div>
 <canvas id="canvas"></canvas>
 <script>
 const data = {payload};
-const hud = document.getElementById('hud');
+const summary = document.getElementById('summary');
+const tooltip = document.getElementById('tooltip');
+const searchEl = document.getElementById('search');
+const resetBtn = document.getElementById('reset');
 const m = data.meta;
-hud.innerHTML = `<strong>KernGraph Explorer</strong><br/>` +
+summary.innerHTML = `<strong>KernGraph Explorer</strong><br/>` +
   `Rendered: ${{m.rendered_nodes}} / ${{m.original_nodes}} nodes, ${{m.rendered_edges}} / ${{m.original_edges}} edges<br/>` +
   `Layout: ${{m.layout.algorithm}} (approx=${{m.layout.is_approximate}}, sampled=${{m.is_sampled}}, aggregated=${{m.is_aggregated}})`;
 const canvas = document.getElementById('canvas');
 const ctx = canvas.getContext('2d');
+const n = data.nodes.length;
+const adj = Array.from({{length: n}}, () => new Set());
+for (const [u, v] of data.edges) {{
+  if (u < n && v < n) {{ adj[u].add(v); adj[v].add(u); }}
+}}
+const maxS = Math.max(1, ...data.sizes);
 let scale = 280, ox = window.innerWidth / 2, oy = window.innerHeight / 2;
-let dragging = false, lx = 0, ly = 0;
+let dragging = false, moved = false, lx = 0, ly = 0;
+let hovered = -1, selected = -1, searchMatches = new Set();
+
+function nodeRadius(i) {{ return Math.min(13, Math.max(3, Math.sqrt(data.sizes[i] || 1) * 1.5)); }}
+function nodeColor(i) {{
+  const t = Math.min(1, (data.sizes[i] || 1) / maxS);
+  const r = Math.round(56 + t * 190);
+  const g = Math.round(189 - t * 80);
+  const b = Math.round(248 - t * 160);
+  return `rgb(${{r}},${{g}},${{b}})`;
+}}
+function worldToScreen(i) {{ return [ox + data.x[i] * scale, oy - data.y[i] * scale]; }}
+function findNodeAt(sx, sy) {{
+  let best = -1, bestDist = Infinity;
+  for (let i = 0; i < n; i++) {{
+    const [px, py] = worldToScreen(i);
+    const rad = nodeRadius(i) + 4;
+    const d = Math.hypot(sx - px, sy - py);
+    if (d <= rad && d < bestDist) {{ best = i; bestDist = d; }}
+  }}
+  return best;
+}}
+function drawArrow(x1, y1, x2, y2, r2) {{
+  const dx = x2 - x1, dy = y2 - y1, dist = Math.hypot(dx, dy);
+  if (dist < r2 + 6) return;
+  const ux = dx / dist, uy = dy / dist;
+  const tx = x2 - ux * (r2 + 2), ty = y2 - uy * (r2 + 2);
+  const a = 6;
+  ctx.moveTo(tx, ty);
+  ctx.lineTo(tx - ux * a - uy * a * 0.5, ty - uy * a + ux * a * 0.5);
+  ctx.moveTo(tx, ty);
+  ctx.lineTo(tx - ux * a + uy * a * 0.5, ty - uy * a - ux * a * 0.5);
+}}
 function resize() {{ canvas.width = window.innerWidth; canvas.height = window.innerHeight; draw(); }}
 function draw() {{
   ctx.clearRect(0, 0, canvas.width, canvas.height);
-  ctx.strokeStyle = 'rgba(148,163,184,0.35)';
-  ctx.lineWidth = 1;
-  ctx.beginPath();
+  const focus = selected >= 0 ? selected : hovered;
   for (const [u, v] of data.edges) {{
-    ctx.moveTo(ox + data.x[u] * scale, oy - data.y[u] * scale);
-    ctx.lineTo(ox + data.x[v] * scale, oy - data.y[v] * scale);
-  }}
-  ctx.stroke();
-  ctx.fillStyle = '#38bdf8';
-  for (let i = 0; i < data.nodes.length; i++) {{
-    const r = Math.min(12, Math.max(2.5, Math.sqrt(data.sizes[i] || 1) * 1.4));
+    const [x1, y1] = worldToScreen(u), [x2, y2] = worldToScreen(v);
+    const active = focus < 0 || u === focus || v === focus;
+    ctx.strokeStyle = focus >= 0 && active ? 'rgba(56,189,248,0.85)' : (focus >= 0 ? 'rgba(148,163,184,0.10)' : 'rgba(148,163,184,0.35)');
+    ctx.lineWidth = focus >= 0 && active ? 1.5 : 1;
     ctx.beginPath();
-    ctx.arc(ox + data.x[i] * scale, oy - data.y[i] * scale, r, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    if (m.directed) drawArrow(x1, y1, x2, y2, nodeRadius(v));
+    ctx.stroke();
   }}
+  for (let i = 0; i < n; i++) {{
+    const [px, py] = worldToScreen(i);
+    const r = nodeRadius(i);
+    const isFocus = i === focus || (focus >= 0 && adj[focus].has(i));
+    const isMatch = searchMatches.size > 0 && searchMatches.has(i);
+    ctx.globalAlpha = (focus >= 0 && !isFocus && !isMatch) ? 0.25 : 1.0;
+    ctx.fillStyle = isMatch ? '#facc15' : nodeColor(i);
+    ctx.beginPath();
+    ctx.arc(px, py, isMatch ? r + 2 : r, 0, Math.PI * 2);
+    ctx.fill();
+    if (i === selected || i === hovered || isMatch) {{
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+    }}
+  }}
+  ctx.globalAlpha = 1.0;
 }}
-canvas.addEventListener('mousedown', e => {{ dragging = true; lx = e.clientX; ly = e.clientY; }});
-window.addEventListener('mouseup', () => dragging = false);
-window.addEventListener('mousemove', e => {{ if (dragging) {{ ox += e.clientX - lx; oy += e.clientY - ly; lx = e.clientX; ly = e.clientY; draw(); }} }});
-canvas.addEventListener('wheel', e => {{ e.preventDefault(); scale *= e.deltaY < 0 ? 1.12 : 0.89; draw(); }}, {{ passive: false }});
+canvas.addEventListener('mousedown', e => {{ dragging = true; moved = false; lx = e.clientX; ly = e.clientY; canvas.classList.add('dragging'); }});
+window.addEventListener('mouseup', e => {{
+  if (dragging && !moved) {{
+    const hit = findNodeAt(e.clientX, e.clientY);
+    selected = (hit === selected) ? -1 : hit;
+    draw();
+  }}
+  dragging = false;
+  canvas.classList.remove('dragging');
+}});
+window.addEventListener('mousemove', e => {{
+  if (dragging) {{
+    moved = true;
+    ox += e.clientX - lx; oy += e.clientY - ly; lx = e.clientX; ly = e.clientY;
+    draw();
+    return;
+  }}
+  const hit = findNodeAt(e.clientX, e.clientY);
+  if (hit !== hovered) {{
+    hovered = hit;
+    draw();
+  }}
+  if (hit >= 0) {{
+    tooltip.style.display = 'block';
+    tooltip.style.left = (e.clientX + 12) + 'px';
+    tooltip.style.top = (e.clientY + 12) + 'px';
+    tooltip.textContent = `${{data.nodes[hit]}} (weight/deg: ${{data.sizes[hit]}}, neighbors: ${{adj[hit].size}})`;
+  }} else {{
+    tooltip.style.display = 'none';
+  }}
+}});
+canvas.addEventListener('wheel', e => {{
+  e.preventDefault();
+  const factor = e.deltaY < 0 ? 1.12 : 0.89;
+  ox = e.clientX - (e.clientX - ox) * factor;
+  oy = e.clientY - (e.clientY - oy) * factor;
+  scale *= factor;
+  draw();
+}}, {{ passive: false }});
+searchEl.addEventListener('input', () => {{
+  const q = searchEl.value.trim().toLowerCase();
+  searchMatches.clear();
+  if (q) {{
+    for (let i = 0; i < n; i++) {{
+      if (data.nodes[i].toLowerCase().includes(q)) searchMatches.add(i);
+    }}
+  }}
+  draw();
+}});
+resetBtn.addEventListener('click', () => {{
+  scale = 280; ox = window.innerWidth / 2; oy = window.innerHeight / 2;
+  selected = -1; searchEl.value = ''; searchMatches.clear(); draw();
+}});
 window.addEventListener('resize', resize);
 resize();
 </script>

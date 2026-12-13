@@ -358,28 +358,37 @@ pub fn extract_edges(
     }
 }
 
-pub fn f64_vec_to_py_bytes(py: Python<'_>, vals: &[f64]) -> Py<pyo3::types::PyBytes> {
-    let mut raw = Vec::with_capacity(vals.len() * 8);
-    for &x in vals {
-        raw.extend_from_slice(&x.to_le_bytes());
+fn slice_to_py_bytearray<T>(py: Python<'_>, vals: &[T], to_le: impl Fn(&T) -> Vec<u8>) -> Py<pyo3::types::PyByteArray> {
+    #[cfg(target_endian = "little")]
+    {
+        let _ = to_le;
+        let byte_len = std::mem::size_of_val(vals);
+        // SAFETY: `T` is a plain little-endian numeric scalar (`f64`/`u32`/`u64`) and `byte_len`
+        // matches `vals.len() * size_of::<T>()`. `PyByteArray::new` copies once into a writable
+        // Python buffer so `np.frombuffer` needs no second copy.
+        let bytes = unsafe { std::slice::from_raw_parts(vals.as_ptr() as *const u8, byte_len) };
+        pyo3::types::PyByteArray::new(py, bytes).unbind()
     }
-    pyo3::types::PyBytes::new(py, &raw).unbind()
+    #[cfg(not(target_endian = "little"))]
+    {
+        let mut raw = Vec::with_capacity(std::mem::size_of_val(vals));
+        for item in vals {
+            raw.extend_from_slice(&to_le(item));
+        }
+        pyo3::types::PyByteArray::new(py, &raw).unbind()
+    }
 }
 
-pub fn u32_vec_to_py_bytes(py: Python<'_>, vals: &[u32]) -> Py<pyo3::types::PyBytes> {
-    let mut raw = Vec::with_capacity(vals.len() * 4);
-    for &x in vals {
-        raw.extend_from_slice(&x.to_le_bytes());
-    }
-    pyo3::types::PyBytes::new(py, &raw).unbind()
+pub fn f64_vec_to_py_bytes(py: Python<'_>, vals: &[f64]) -> Py<pyo3::types::PyByteArray> {
+    slice_to_py_bytearray(py, vals, |x| x.to_le_bytes().to_vec())
 }
 
-pub fn u64_vec_to_py_bytes(py: Python<'_>, vals: &[u64]) -> Py<pyo3::types::PyBytes> {
-    let mut raw = Vec::with_capacity(vals.len() * 8);
-    for &x in vals {
-        raw.extend_from_slice(&x.to_le_bytes());
-    }
-    pyo3::types::PyBytes::new(py, &raw).unbind()
+pub fn u32_vec_to_py_bytes(py: Python<'_>, vals: &[u32]) -> Py<pyo3::types::PyByteArray> {
+    slice_to_py_bytearray(py, vals, |x| x.to_le_bytes().to_vec())
+}
+
+pub fn u64_vec_to_py_bytes(py: Python<'_>, vals: &[u64]) -> Py<pyo3::types::PyByteArray> {
+    slice_to_py_bytearray(py, vals, |x| x.to_le_bytes().to_vec())
 }
 
 /// Builds a `QuerySpec` from Python arguments passed by `python/kerngraph/query.py`.

@@ -3,11 +3,13 @@
 from . import algorithms, compat, generators, interop, query, utils, visualization
 from .algorithms import (
     adamic_adar_index,
+    all_pairs_shortest_path_length,
     all_simple_paths,
     ancestors,
     articulation_points,
     average_clustering,
     average_shortest_path_length,
+    bellman_ford,
     betweenness_centrality,
     bfs_edges,
     bipartite_maximum_matching,
@@ -96,16 +98,21 @@ from .graphs import (
     load,
 )
 from .interop import (
+    from_arrow_edgelist,
     from_pandas_edgelist,
+    from_polars_edgelist,
     from_scipy_sparse_array,
     read_edgelist,
     read_graphml,
+    to_arrow_edgelist,
     to_pandas_edgelist,
+    to_polars_edgelist,
     to_scipy_sparse_array,
     write_edgelist,
     write_graphml,
 )
 
+from .types import GraphProtocol
 from .utils import show_versions
 
 __version__ = "0.2.0"
@@ -117,6 +124,7 @@ __all__ = [
     "IndexedGraph",
     "CsrGraph",
     "MmapGraph",
+    "GraphProtocol",
     "load",
     "from_csv",
     "from_json",
@@ -126,6 +134,10 @@ __all__ = [
     "write_graphml",
     "from_pandas_edgelist",
     "to_pandas_edgelist",
+    "from_polars_edgelist",
+    "to_polars_edgelist",
+    "from_arrow_edgelist",
+    "to_arrow_edgelist",
     "from_scipy_sparse_array",
     "to_scipy_sparse_array",
     # Generators
@@ -149,6 +161,8 @@ __all__ = [
     "shortest_path",
     "shortest_path_length",
     "dijkstra_path",
+    "bellman_ford",
+    "all_pairs_shortest_path_length",
     "k_shortest_paths",
     "all_simple_paths",
     "diameter",

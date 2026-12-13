@@ -17,19 +17,21 @@ from ._kerngraph import (
     gen_stochastic_block_model,
     gen_watts_strogatz_graph,
 )
-from .graphs import DiGraph, Graph, IndexedGraph
+from .graphs import CsrGraph, DiGraph, Graph, IndexedGraph
 
 
 def _wrap_generated(
     native_mutable: Any,
     as_labelled: bool = True,
     create_using: Optional[Type[Any]] = None,
-) -> Union[Graph, DiGraph, IndexedGraph]:
+) -> Union[Graph, DiGraph, IndexedGraph, CsrGraph]:
     if create_using is not None:
+        if issubclass(create_using, CsrGraph):
+            return IndexedGraph._from_native(native_mutable).to_csr()
         if issubclass(create_using, IndexedGraph):
             return IndexedGraph._from_native(native_mutable)
         if issubclass(create_using, DiGraph) and not native_mutable.directed:
-            return _native_to_labelled(native_mutable.to_directed_csr().to_mutable() if hasattr(native_mutable, "to_mutable") else native_mutable, force_directed=True)
+            return _native_to_labelled(native_mutable, force_directed=True)
         if create_using in (Graph, DiGraph):
             return _native_to_labelled(native_mutable)
     if not as_labelled:
@@ -141,17 +143,30 @@ def gnm_random_graph(
 
 
 def barabasi_albert_graph(
-    n: int, m: int, seed: int = 42, as_labelled: bool = True
-) -> Union[Graph, IndexedGraph]:
+    n: int,
+    m: int,
+    seed: int = 42,
+    as_labelled: bool = True,
+    create_using: Optional[Type[Any]] = None,
+) -> Union[Graph, DiGraph, IndexedGraph, CsrGraph]:
     """Generates a Barabasi-Albert preferential attachment graph in Rust."""
-    return _wrap_generated(gen_barabasi_albert_graph(n, m, seed=seed), as_labelled)
+    return _wrap_generated(
+        gen_barabasi_albert_graph(n, m, seed=seed), as_labelled, create_using
+    )
 
 
 def watts_strogatz_graph(
-    n: int, k: int, p: float, seed: int = 42, as_labelled: bool = True
-) -> Union[Graph, IndexedGraph]:
+    n: int,
+    k: int,
+    p: float,
+    seed: int = 42,
+    as_labelled: bool = True,
+    create_using: Optional[Type[Any]] = None,
+) -> Union[Graph, DiGraph, IndexedGraph, CsrGraph]:
     """Generates a Watts-Strogatz small-world graph in Rust."""
-    return _wrap_generated(gen_watts_strogatz_graph(n, k, p, seed=seed), as_labelled)
+    return _wrap_generated(
+        gen_watts_strogatz_graph(n, k, p, seed=seed), as_labelled, create_using
+    )
 
 
 def stochastic_block_model(
@@ -160,8 +175,11 @@ def stochastic_block_model(
     seed: int = 42,
     directed: bool = False,
     as_labelled: bool = True,
-) -> Union[Graph, DiGraph, IndexedGraph]:
+    create_using: Optional[Type[Any]] = None,
+) -> Union[Graph, DiGraph, IndexedGraph, CsrGraph]:
     """Generates a stochastic block model graph in Rust."""
+    if create_using is DiGraph:
+        directed = True
     return _wrap_generated(
         gen_stochastic_block_model(
             [int(s) for s in sizes],
@@ -170,9 +188,13 @@ def stochastic_block_model(
             directed=directed,
         ),
         as_labelled,
+        create_using,
     )
 
 
-def karate_club_graph(as_labelled: bool = True) -> Union[Graph, IndexedGraph]:
+def karate_club_graph(
+    as_labelled: bool = True,
+    create_using: Optional[Type[Any]] = None,
+) -> Union[Graph, DiGraph, IndexedGraph, CsrGraph]:
     """Returns Zachary's Karate Club graph (34 nodes, 78 edges)."""
-    return _wrap_generated(gen_karate_club_graph(), as_labelled)
+    return _wrap_generated(gen_karate_club_graph(), as_labelled, create_using)

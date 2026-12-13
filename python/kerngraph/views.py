@@ -2,8 +2,80 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping, MutableMapping
 from typing import Any, Dict, List, Optional, Tuple, Union
+
+
+class _NodeAttrProxy(MutableMapping):
+    """Live mutable attribute view for a single node on a labelled graph."""
+
+    __slots__ = ("_graph", "_node")
+
+    def __init__(self, graph: Any, node: Any) -> None:
+        self._graph = graph
+        self._node = node
+
+    def _backing(self) -> Dict[str, Any]:
+        return self._graph._get_node_attr_dict(self._node)
+
+    def __getitem__(self, key: str) -> Any:
+        return self._backing()[key]
+
+    def __setitem__(self, key: str, value: Any) -> None:
+        self._graph.set_node_attrs(self._node, **{key: value})
+
+    def __delitem__(self, key: str) -> None:
+        self._graph._delete_node_attr(self._node, key)
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._backing())
+
+    def __len__(self) -> int:
+        return len(self._backing())
+
+    def copy(self) -> Dict[str, Any]:
+        return dict(self._backing())
+
+    def __repr__(self) -> str:
+        return repr(self._backing())
+
+
+class _EdgeAttrProxy(MutableMapping):
+    """Live mutable attribute view for a single edge ``(u, v)`` on a labelled graph."""
+
+    __slots__ = ("_graph", "_u", "_v")
+
+    def __init__(self, graph: Any, u: Any, v: Any) -> None:
+        self._graph = graph
+        self._u = u
+        self._v = v
+
+    def _snapshot(self) -> Dict[str, Any]:
+        data = self._graph.get_edge_data(self._u, self._v, default=None)
+        if data is None:
+            raise KeyError((self._u, self._v))
+        return data
+
+    def __getitem__(self, key: str) -> Any:
+        return self._snapshot()[key]
+
+    def __setitem__(self, key: str, value: Any) -> None:
+        self._graph.set_edge_attrs(self._u, self._v, **{key: value})
+
+    def __delitem__(self, key: str) -> None:
+        self._graph._delete_edge_attr(self._u, self._v, key)
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._snapshot())
+
+    def __len__(self) -> int:
+        return len(self._snapshot())
+
+    def copy(self) -> Dict[str, Any]:
+        return dict(self._snapshot())
+
+    def __repr__(self) -> str:
+        return repr(self._snapshot())
 
 
 class NeighborDict(Mapping):
@@ -15,8 +87,8 @@ class NeighborDict(Mapping):
         self._graph = graph
         self._node = node
 
-    def __getitem__(self, nbr: Any) -> Dict[str, Any]:
-        data = self._graph.get_edge_data(self._node, nbr, default=None)
+    def __getitem__(self, nbr: Any) -> MutableMapping:
+        data = self._graph._get_edge_attr_proxy(self._node, nbr)
         if data is None:
             raise KeyError(nbr)
         return data
@@ -92,9 +164,11 @@ class NodeView:
     def __contains__(self, node: object) -> bool:
         return bool(self._graph.has_node(node))
 
-    def __getitem__(self, node: Any) -> Dict[str, Any]:
+    def __getitem__(self, node: Any) -> Any:
         if not self._graph.has_node(node):
             raise KeyError(node)
+        if hasattr(self._graph, "_get_node_attr_proxy"):
+            return self._graph._get_node_attr_proxy(node)
         return self._graph._get_node_attr_dict(node)
 
     def __repr__(self) -> str:
@@ -126,16 +200,34 @@ class EdgeView:
             return self._raw_edges(weights=weights)
 
         allowed: Optional[set] = None
+        raw: Optional[List[Tuple[Any, ...]]] = None
         if nbunch is not None:
             if self._graph.has_node(nbunch) or not isinstance(nbunch, Iterable) or isinstance(
                 nbunch, (str, bytes)
             ):
-                allowed = {nbunch} if self._graph.has_node(nbunch) else set()
+                target_nodes = [nbunch] if self._graph.has_node(nbunch) else []
             else:
-                allowed = {n for n in nbunch if self._graph.has_node(n)}
+                # Preserve order and deduplicate
+                seen_n: set = set()
+                target_nodes = []
+                for n in nbunch:
+                    if n not in seen_n and self._graph.has_node(n):
+                        seen_n.add(n)
+                        target_nodes.append(n)
+            if not target_nodes:
+                return []
+            if hasattr(self._graph, "_raw_edges_for_nodes") and len(target_nodes) <= max(
+                1, self._graph.num_nodes // 4
+            ):
+                raw = self._graph._raw_edges_for_nodes(
+                    target_nodes, kind=self._kind, weights=True
+                )
+            else:
+                allowed = set(target_nodes)
 
         directed = self._graph.directed
-        raw = self._raw_edges(weights=True)
+        if raw is None:
+            raw = self._raw_edges(weights=True)
         out: List[Tuple[Any, ...]] = []
         for u, v, w in raw:
             if allowed is not None:
@@ -172,9 +264,9 @@ class EdgeView:
             return False
         return bool(self._graph.has_edge(edge[0], edge[1]))
 
-    def __getitem__(self, edge: Tuple[Any, Any]) -> Dict[str, Any]:
+    def __getitem__(self, edge: Tuple[Any, Any]) -> Any:
         u, v = edge
-        data = self._graph.get_edge_data(u, v, default=None)
+        data = self._graph._get_edge_attr_proxy(u, v)
         if data is None:
             raise KeyError(edge)
         return data

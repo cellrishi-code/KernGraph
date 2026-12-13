@@ -8,7 +8,7 @@ use memmap2::Mmap;
 use crate::checksum::crc32;
 use crate::error::{Result, StorageError};
 use crate::format::{
-    parse_header, FLAG_DIRECTED, FLAG_WEIGHTED, KG_HEADER_SIZE,
+    parse_header, parse_trailing_labels_range, FLAG_DIRECTED, FLAG_WEIGHTED, KG_HEADER_SIZE,
 };
 
 /// Read-only memory-mapped CSR graph backed directly by a `.kg` file.
@@ -32,6 +32,7 @@ pub struct MmapCsrGraph {
     weights_start: Option<usize>,
     in_degrees: Option<Vec<u32>>,
     zero_copy_aligned: bool,
+    labels_range: Option<(usize, usize)>,
 }
 
 impl MmapCsrGraph {
@@ -139,6 +140,12 @@ impl MmapCsrGraph {
             None
         };
 
+        let after_weights = match weights_start {
+            Some(ws) => ws + total_adj * size_of::<f64>(),
+            None => (dests_end + 7) & !7,
+        };
+        let labels_range = parse_trailing_labels_range(bytes, &hdr, after_weights)?;
+
         let base_ptr = bytes.as_ptr() as usize;
         let zero_copy_aligned = cfg!(target_endian = "little")
             && (base_ptr + offsets_start) % align_of::<u64>() == 0
@@ -156,7 +163,14 @@ impl MmapCsrGraph {
             weights_start,
             in_degrees,
             zero_copy_aligned,
+            labels_range,
         })
+    }
+
+    /// Returns the raw optional label table bytes if stored in the `.kg` file.
+    pub fn labels_blob(&self) -> Option<&[u8]> {
+        let (start, len) = self.labels_range?;
+        Some(&self.mmap[start..start + len])
     }
 
     pub fn is_zero_copy_aligned(&self) -> bool {

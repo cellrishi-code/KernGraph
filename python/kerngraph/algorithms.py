@@ -6,16 +6,23 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Un
 
 from ._kerngraph import compose_native, disjoint_union_native, intersection_native
 from .graphs import CsrGraph, DiGraph, Graph, IndexedGraph, _LabelledGraph
+from .types import GraphProtocol
 
 
 def _is_labelled(G: Any) -> bool:
     return isinstance(G, _LabelledGraph)
 
 
-def _norm_score_dict(G: Any, raw: Union[Dict[Any, Any], Sequence[Any]]) -> Dict[Any, Any]:
+def _norm_score_dict(G: GraphProtocol, raw: Union[Dict[Any, Any], Sequence[Any]]) -> Dict[Any, Any]:
     if isinstance(raw, dict):
         return raw
     return {n: raw[n] for n in G._raw_nodes()}
+
+
+def _call_as_numpy(fn: Any, *args: Any, as_numpy: bool = False, **kwargs: Any) -> Any:
+    if as_numpy:
+        return fn(*args, as_numpy=True, **kwargs)
+    return fn(*args, **kwargs)
 
 
 # ---------------------------------------------------------------------------
@@ -89,6 +96,34 @@ def dijkstra_path(G: Any, source: Any, target: Any) -> List[Any]:
     return list(res["path"])
 
 
+def bellman_ford(G: Any, source: Any) -> Dict[Any, float]:
+    """Computes single-source shortest path distances allowing negative edge weights."""
+    res = G.bellman_ford(source)
+    if _is_labelled(G):
+        return {k: float(v) for k, v in res.items() if v != float("inf")}
+    dists = res["distances"]
+    return {n: float(dists[n]) for n in G._raw_nodes() if dists[n] != float("inf")}
+
+
+def all_pairs_shortest_path_length(
+    G: Any,
+    weight: Optional[str] = None,
+    parallel: bool = False,
+    workers: Optional[int] = None,
+) -> Dict[Any, Dict[Any, float]]:
+    """Computes all-pairs shortest path lengths as ``{source: {target: distance}}``."""
+    weighted = weight is not None
+    res = G.all_pairs_shortest_path(weighted=weighted, parallel=parallel, workers=workers)
+    if isinstance(res, dict):
+        return res
+    nodes = G._raw_nodes()
+    out: Dict[Any, Dict[Any, float]] = {}
+    for u in nodes:
+        row = res[u]
+        out[u] = {v: float(row[v]) for v in nodes if row[v] != float("inf")}
+    return out
+
+
 def k_shortest_paths(
     G: Any, source: Any, target: Any, k: int, weight: Optional[str] = None
 ) -> List[Tuple[List[Any], float]]:
@@ -133,7 +168,8 @@ def pagerank(
     weight: Optional[str] = "weight",
     parallel: bool = False,
     workers: Optional[int] = None,
-) -> Dict[Any, float]:
+    as_numpy: bool = False,
+) -> Any:
     res = G.pagerank(
         alpha=alpha,
         max_iter=max_iter,
@@ -142,7 +178,10 @@ def pagerank(
         personalization=personalization,
         parallel=parallel,
         workers=workers,
+        as_numpy=as_numpy,
     )
+    if as_numpy:
+        return res
     if isinstance(res, dict) and "scores" in res:
         scores = res["scores"]
         return {n: scores[n] for n in G._raw_nodes()}
@@ -190,14 +229,18 @@ def katz_centrality(
     )
 
 
-def degree_centrality(G: Any) -> Dict[Any, float]:
-    return _norm_score_dict(G, G.degree_centrality())
+def degree_centrality(G: Any, as_numpy: bool = False) -> Any:
+    raw = _call_as_numpy(G.degree_centrality, as_numpy=as_numpy)
+    return raw if as_numpy else _norm_score_dict(G, raw)
 
 
 def closeness_centrality(
-    G: Any, parallel: bool = False, workers: Optional[int] = None
-) -> Dict[Any, float]:
-    return _norm_score_dict(G, G.closeness_centrality(parallel=parallel, workers=workers))
+    G: Any, parallel: bool = False, workers: Optional[int] = None, as_numpy: bool = False
+) -> Any:
+    raw = _call_as_numpy(
+        G.closeness_centrality, parallel=parallel, workers=workers, as_numpy=as_numpy
+    )
+    return raw if as_numpy else _norm_score_dict(G, raw)
 
 
 def harmonic_centrality(
@@ -212,16 +255,17 @@ def betweenness_centrality(
     weight: Optional[str] = None,
     parallel: bool = False,
     workers: Optional[int] = None,
-) -> Dict[Any, float]:
-    return _norm_score_dict(
-        G,
-        G.betweenness_centrality(
-            normalized=normalized,
-            weighted=weight is not None,
-            parallel=parallel,
-            workers=workers,
-        ),
+    as_numpy: bool = False,
+) -> Any:
+    raw = _call_as_numpy(
+        G.betweenness_centrality,
+        normalized=normalized,
+        weighted=weight is not None,
+        parallel=parallel,
+        workers=workers,
+        as_numpy=as_numpy,
     )
+    return raw if as_numpy else _norm_score_dict(G, raw)
 
 
 def edge_betweenness_centrality(
@@ -312,7 +356,10 @@ def descendants(G: Any, source: Any) -> Set[Any]:
 
 
 def transitive_reduction(G: Any) -> Any:
-    return G.dag_transitive_reduction()
+    res = G.dag_transitive_reduction()
+    if isinstance(res, list):
+        return CsrGraph.from_edges(G.num_nodes, res, directed=True)
+    return res
 
 
 def dag_longest_path(G: Any) -> List[Any]:
@@ -417,7 +464,12 @@ def articulation_points(G: Any) -> List[Any]:
 
 
 def condensation(G: Any) -> Any:
-    return G.condensation()
+    res = G.condensation()
+    if isinstance(res, tuple) and len(res) == 2:
+        cond_csr, map_list = res
+        cond_csr._condensation_mapping = dict(enumerate(map_list))  # type: ignore[attr-defined]
+        return cond_csr
+    return res
 
 
 def is_tree(G: Any) -> bool:

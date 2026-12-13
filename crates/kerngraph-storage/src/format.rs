@@ -420,6 +420,42 @@ pub fn parse_header(bytes: &[u8]) -> Result<SnapshotHeader> {
     })
 }
 
+/// Locates the `(offset, len)` byte range of the optional trailing `labels_blob`
+/// inside a full `.kg` snapshot buffer, starting immediately after edge weights.
+pub(crate) fn parse_trailing_labels_range(
+    bytes: &[u8],
+    hdr: &SnapshotHeader,
+    after_weights_abs: usize,
+) -> Result<Option<(usize, usize)>> {
+    if (hdr.flags & FLAG_HAS_LABELS) == 0 {
+        return Ok(None);
+    }
+    if after_weights_abs < KG_HEADER_SIZE || after_weights_abs > bytes.len() {
+        return Err(StorageError::Truncated("trailing sections"));
+    }
+    let body = &bytes[KG_HEADER_SIZE..];
+    let mut reader = ByteReader::new(body);
+    reader.pos = after_weights_abs - KG_HEADER_SIZE;
+
+    if (hdr.flags & FLAG_HAS_ALIVE_MASK) != 0 {
+        let _len_bits = reader.read_u64("alive bits len")?;
+        let num_words = reader.read_u64("alive words len")? as usize;
+        let words_bytes = num_words
+            .checked_mul(8)
+            .ok_or_else(|| StorageError::Corrupted("alive mask size overflow".into()))?;
+        reader.read_exact(words_bytes, "alive word")?;
+    }
+
+    if (hdr.flags & FLAG_HAS_NODE_PROPS) != 0 {
+        let _ = decode_properties(&mut reader, hdr.num_nodes)?;
+    }
+
+    let len = reader.read_u64("labels len")? as usize;
+    let start = KG_HEADER_SIZE + reader.pos;
+    reader.read_exact(len, "labels blob")?;
+    Ok(Some((start, len)))
+}
+
 /// Decodes and validates a `.kg` snapshot from raw bytes.
 pub fn decode_snapshot(bytes: &[u8]) -> Result<LoadedGraph> {
     let hdr = parse_header(bytes)?;

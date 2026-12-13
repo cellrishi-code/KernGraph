@@ -20,6 +20,44 @@ class QueryResult:
         """Converts tabular query rows into a list of column-keyed dictionaries."""
         return [dict(zip(self.columns, row)) for row in self.rows]
 
+    def to_pandas(self) -> Any:
+        """Converts tabular query rows into a Pandas DataFrame."""
+        try:
+            import pandas as pd  # type: ignore
+        except ImportError as exc:
+            raise ImportError(
+                "pandas is required for QueryResult.to_pandas(); install with `pip install pandas`."
+            ) from exc
+        if not self.rows:
+            return pd.DataFrame(columns=self.columns)
+        return pd.DataFrame(self.rows, columns=self.columns)
+
+    def to_polars(self) -> Any:
+        """Converts tabular query rows into a Polars DataFrame."""
+        try:
+            import polars as pl  # type: ignore
+        except ImportError as exc:
+            raise ImportError(
+                "polars is required for QueryResult.to_polars(); install with `pip install polars`."
+            ) from exc
+        if not self.rows:
+            return pl.DataFrame({col: [] for col in self.columns})
+        return pl.DataFrame(self.rows, schema=self.columns, orient="row")
+
+    def to_arrow(self) -> Any:
+        """Converts tabular query rows into a PyArrow Table."""
+        try:
+            import pyarrow as pa  # type: ignore
+        except ImportError as exc:
+            raise ImportError(
+                "pyarrow is required for QueryResult.to_arrow(); install with `pip install pyarrow`."
+            ) from exc
+        cols = {
+            col: [row[idx] for row in self.rows]
+            for idx, col in enumerate(self.columns)
+        }
+        return pa.table(cols)
+
     def __len__(self) -> int:
         return len(self.rows)
 
@@ -172,6 +210,23 @@ class QueryBuilder:
         self._extract_subgraph: bool = False
         self._aggregations: List[Tuple[str, str, Optional[str]]] = []
 
+    def _clone(self) -> QueryBuilder:
+        qb = QueryBuilder(self._graph)
+        qb._target = self._target
+        qb._seed = self._seed
+        qb._hops = self._hops
+        qb._include_seed = self._include_seed
+        qb._source = self._source
+        qb._dst_target = self._dst_target
+        qb._weighted = self._weighted
+        qb._predicates = list(self._predicates)
+        qb._select = list(self._select)
+        qb._order_by = self._order_by
+        qb._limit = self._limit
+        qb._extract_subgraph = self._extract_subgraph
+        qb._aggregations = list(self._aggregations)
+        return qb
+
     def _encode(self, node: Any) -> int:
         enc = getattr(self._graph, "_encode_existing_id", None)
         if enc is not None:
@@ -180,79 +235,89 @@ class QueryBuilder:
 
     def nodes(self) -> QueryBuilder:
         """Selects graph nodes as the query target."""
-        self._target = "nodes"
-        return self
+        qb = self._clone()
+        qb._target = "nodes"
+        return qb
 
     def edges(self) -> QueryBuilder:
         """Selects graph edges as the query target."""
-        self._target = "edges"
-        return self
+        qb = self._clone()
+        qb._target = "edges"
+        return qb
 
     def neighbors(
         self, seed: Any, hops: int = 1, include_seed: bool = False
     ) -> QueryBuilder:
         """Selects the k-hop neighborhood around ``seed``."""
-        self._target = "neighbors"
-        self._seed = self._encode(seed)
-        self._hops = hops
-        self._include_seed = include_seed
-        return self
+        qb = self._clone()
+        qb._target = "neighbors"
+        qb._seed = qb._encode(seed)
+        qb._hops = hops
+        qb._include_seed = include_seed
+        return qb
 
     def shortest_path(
         self, source: Any, target: Any, weighted: bool = False
     ) -> QueryBuilder:
         """Selects nodes along a shortest path from ``source`` to ``target``."""
-        self._target = "shortest_path"
-        self._source = self._encode(source)
-        self._dst_target = self._encode(target)
-        self._weighted = weighted
-        return self
+        qb = self._clone()
+        qb._target = "shortest_path"
+        qb._source = qb._encode(source)
+        qb._dst_target = qb._encode(target)
+        qb._weighted = weighted
+        return qb
 
     def where(self, **predicates: Any) -> QueryBuilder:
         """Adds field predicates (e.g., ``degree__gt=10``, ``id__in=[1, 2]``)."""
+        qb = self._clone()
         mapper = (
-            self._encode
-            if getattr(self._graph, "_encode_existing_id", None) is not None
+            qb._encode
+            if getattr(qb._graph, "_encode_existing_id", None) is not None
             else None
         )
         for key, value in predicates.items():
-            self._predicates.append(_parse_kwarg_predicate(key, value, mapper))
-        return self
+            qb._predicates.append(_parse_kwarg_predicate(key, value, mapper))
+        return qb
 
     def select(self, *fields: str) -> QueryBuilder:
         """Projects only the specified columns."""
-        self._select = list(fields)
-        return self
+        qb = self._clone()
+        qb._select = list(fields)
+        return qb
 
     def order_by(self, field: str, descending: bool = False) -> QueryBuilder:
         """Orders result rows by ``field``."""
-        self._order_by = (field, descending)
-        return self
+        qb = self._clone()
+        qb._order_by = (field, descending)
+        return qb
 
     def limit(self, n: int) -> QueryBuilder:
         """Limits the number of returned rows (enabling early termination when unordered)."""
         if n < 0:
             raise ValueError("limit must be non-negative")
-        self._limit = int(n)
-        return self
+        qb = self._clone()
+        qb._limit = int(n)
+        return qb
 
     def subgraph(self, extract: bool = True) -> QueryBuilder:
         """Extracts an induced CsrGraph over matched nodes or edges."""
-        self._extract_subgraph = extract
-        return self
+        qb = self._clone()
+        qb._extract_subgraph = extract
+        return qb
 
     def aggregate(self, **aggs: Union[str, Tuple[str, str]]) -> QueryBuilder:
         """Adds Rust-computed aggregations (e.g., ``total="count"``, ``avg_deg=("mean", "degree")``)."""
+        qb = self._clone()
         for alias, spec in aggs.items():
             if spec == "count":
-                self._aggregations.append((alias, "count", None))
+                qb._aggregations.append((alias, "count", None))
             elif isinstance(spec, (tuple, list)) and len(spec) == 2:
-                self._aggregations.append((alias, str(spec[0]), str(spec[1])))
+                qb._aggregations.append((alias, str(spec[0]), str(spec[1])))
             else:
                 raise ValueError(
                     f"Invalid aggregation '{alias}': expected 'count' or (op, field)"
                 )
-        return self
+        return qb
 
     def compile(self) -> CompiledQuery:
         """Validates and returns a reusable ``CompiledQuery``."""
